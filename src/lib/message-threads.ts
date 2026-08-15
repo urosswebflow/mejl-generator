@@ -9,8 +9,6 @@ export type MessageThreadSummary = {
   counterparty: string;
   latestMessageAt: string;
   preview: string;
-  hasOpened: boolean;
-  hasClicked: boolean;
   latestMessageId: string;
 };
 
@@ -72,8 +70,6 @@ export function buildThreadSummaries(
       counterparty: getCounterparty(latest),
       latestMessageAt: latest.created_at,
       preview: latest.body_text || "",
-      hasOpened: sorted.some((message) => Boolean(message.opened_at)),
-      hasClicked: sorted.some((message) => Boolean(message.clicked_at)),
       latestMessageId: latest.id,
     });
   }

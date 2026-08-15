@@ -126,13 +126,17 @@ function resolveSearchSenderEmailId(
     : "";
 }
 
-function escapeHtml(text: string) {
-  return String(text || "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#039;");
+function fallbackSenderEmailId(
+  senderEmailId: string | null | undefined,
+  availableEmails: SenderEmail[],
+  currentId = ""
+) {
+  return (
+    resolveSearchSenderEmailId(senderEmailId, availableEmails) ||
+    resolveSearchSenderEmailId(currentId, availableEmails) ||
+    availableEmails[0]?.id ||
+    ""
+  );
 }
 
 function formatOnlyDate(date: string) {
@@ -691,7 +695,11 @@ export default function Home() {
     senderEmailId: string | null | undefined,
     availableEmails: SenderEmail[] = senderEmails
   ) {
-    const resolvedId = resolveSearchSenderEmailId(senderEmailId, availableEmails);
+    const resolvedId = fallbackSenderEmailId(
+      senderEmailId,
+      availableEmails,
+      selectedSenderEmailId
+    );
     setSelectedSenderEmailId(resolvedId);
     setLockedSenderEmailId(resolvedId || null);
   }
@@ -797,6 +805,7 @@ export default function Home() {
       proposalExampleFilename: string;
       activeTemplateId: string | null;
       extractEmail: boolean;
+      senderEmailId?: string | null;
     }
   ) {
     if (!user) return null;
@@ -831,6 +840,7 @@ export default function Home() {
             proposal_example_filename: context.proposalExampleFilename || null,
             active_template_id: context.activeTemplateId,
             extract_email: context.extractEmail,
+            sender_email_id: context.senderEmailId || null,
           })
           .select("id")
           .single()
@@ -1111,6 +1121,11 @@ export default function Home() {
       extractEmail,
     };
 
+    const senderToKeep = fallbackSenderEmailId(
+      selectedSenderEmailId,
+      senderEmails
+    );
+
     try {
       const params = new URLSearchParams({
         profession: searchProfession,
@@ -1149,9 +1164,12 @@ export default function Home() {
       setActiveCity(searchCity);
       setActiveProposalExampleText(proposalExampleText);
 
-      const newHistoryId = await saveSearchHistory(foundLeads, searchContext);
+      const newHistoryId = await saveSearchHistory(foundLeads, {
+        ...searchContext,
+        senderEmailId: senderToKeep || null,
+      });
       setActiveHistoryId(newHistoryId);
-      applySearchSenderState(null);
+      applySearchSenderState(senderToKeep || null);
       setProfession("");
       setCity("");
       setCountry("Srbija");
@@ -1502,6 +1520,9 @@ export default function Home() {
 
       const loaded = (data.emails || []) as SenderEmail[];
       setSenderEmails(loaded);
+      setSelectedSenderEmailId((current) =>
+        fallbackSenderEmailId(current, loaded)
+      );
     } catch (error) {
       console.error(
         "Greška pri učitavanju sender mejlova:",
@@ -1817,120 +1838,6 @@ export default function Home() {
       setProfileMessage(requestErrorMessage(error));
     } finally {
       setProfileLoading(false);
-    }
-  }
-
-  async function openProposalPdf(lead: Lead) {
-    const win = window.open("", "_blank");
-
-    if (!win) return;
-
-    const loadingHtml = `
-      <html>
-        <head>
-          <title>Generisanje proposal-a...</title>
-          <style>
-            body {
-              font-family: Arial, sans-serif;
-              max-width: 800px;
-              margin: 40px auto;
-              padding: 40px;
-              color: #111;
-            }
-          </style>
-        </head>
-        <body>
-          <h2>Generišem proposal...</h2>
-        </body>
-      </html>
-    `;
-
-    win.document.write(loadingHtml);
-
-    try {
-      const response = await authFetch("/api/generate-proposal", {
-        method: "POST",
-        body: JSON.stringify({
-          companyName: lead.name,
-          profession: activeProfession,
-          city: activeCity,
-          address: lead.address,
-          owner: lead.owner,
-          email: lead.email,
-          reviews: lead.reviews ?? 0,
-          rating: lead.rating ?? null,
-          proposalExampleText: activeProposalExampleText,
-          templateSubject: activeTemplateEmailSubject,
-          nameOnly: activeNameOnly,
-        }),
-      });
-
-      const data = await response.json();
-
-      const proposal = response.ok
-        ? data.proposal
-        : data.error || "Greška prilikom generisanja proposal-a.";
-
-      if (!proposal) {
-        throw new Error("Proposal nije generisan.");
-      }
-
-      win.document.open();
-      win.document.write(`
-        <html>
-          <head>
-            <title>Proposal - ${escapeHtml(lead.name)}</title>
-            <style>
-              body {
-                font-family: Arial, sans-serif;
-                line-height: 1.6;
-                max-width: 900px;
-                margin: 40px auto;
-                padding: 40px;
-                color: #111;
-              }
-              h1 {
-                margin-bottom: 24px;
-              }
-              pre {
-                white-space: pre-wrap;
-                font-family: Arial, sans-serif;
-                font-size: 15px;
-              }
-              button {
-                padding: 12px 18px;
-                margin-bottom: 24px;
-                cursor: pointer;
-              }
-              @media print {
-                button {
-                  display: none;
-                }
-              }
-            </style>
-          </head>
-          <body>
-            <button onclick="window.print()">Sačuvaj kao PDF</button>
-            <h1>Proposal za ${escapeHtml(lead.name)}</h1>
-            <pre>${escapeHtml(proposal)}</pre>
-          </body>
-        </html>
-      `);
-      win.document.close();
-    } catch (error) {
-      const message = escapeHtml(requestErrorMessage(error));
-
-      win.document.open();
-      win.document.write(`
-        <html>
-          <head><title>Greška</title></head>
-          <body style="font-family: Arial, sans-serif; padding: 40px;">
-            <h2>Greška</h2>
-            <p>${message}</p>
-          </body>
-        </html>
-      `);
-      win.document.close();
     }
   }
 
@@ -2538,7 +2445,7 @@ export default function Home() {
                 </label>
 
                 <p className="text-xs text-zinc-500 sm:max-w-xs">
-                  Izaberi verifikovani Resend mejl, zatim klikni SEND pored
+                  Izaberi Titan mejl (SMTP_USER), zatim klikni SEND pored
                   leada. Preview se prikazuje pre slanja.
                 </p>
               </div>
@@ -2617,13 +2524,6 @@ export default function Home() {
 
                     <div className="mt-4 flex flex-wrap items-center gap-3">
                       <button
-                        onClick={() => openProposalPdf(lead)}
-                        className="rounded-lg bg-zinc-800 px-4 py-2 text-sm font-medium transition hover:bg-zinc-700"
-                      >
-                        Proposal PDF
-                      </button>
-
-                      <button
                         onClick={() => openSendModal(lead, index)}
                         disabled={!canSendToLead(lead)}
                         title={
@@ -2673,7 +2573,7 @@ export default function Home() {
             </div>
 
             <div className="mt-8 hidden overflow-x-auto rounded-2xl border border-zinc-800 lg:block">
-              <table className="w-full min-w-[1180px] text-left">
+              <table className="w-full min-w-[980px] text-left">
                 <thead className="bg-zinc-900">
                   <tr>
                     <th className="px-4 py-4 text-center">RB</th>
@@ -2681,7 +2581,6 @@ export default function Home() {
                     <th className="px-4 py-4">Vlasnik</th>
                     <th className="px-4 py-4">Email</th>
                     <th className="px-4 py-4 text-center">Google Maps</th>
-                    <th className="px-4 py-4 text-center">Proposal</th>
                     <th className="px-4 py-4 text-center">Send</th>
                     <th className="px-4 py-4 text-center" colSpan={3}>
                       poslati mejlovi
@@ -2745,15 +2644,6 @@ export default function Home() {
                         >
                           Otvori
                         </a>
-                      </td>
-
-                      <td className="px-4 py-4 text-center">
-                        <button
-                          onClick={() => openProposalPdf(lead)}
-                          className="rounded-lg bg-zinc-800 px-4 py-2 transition hover:bg-zinc-700"
-                        >
-                          PDF
-                        </button>
                       </td>
 
                       <td className="px-4 py-4 text-center">

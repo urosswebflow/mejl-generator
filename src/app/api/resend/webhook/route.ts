@@ -1,33 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServiceClient } from "@/lib/api-auth";
 import {
-  findMessageByAppTag,
-  findMessageByResendEmailId,
   findSenderEmailByAddress,
   insertInboundMessage,
-  markMessageClicked,
-  markMessageOpened,
 } from "@/lib/message-store";
 import { normalizeEmailAddress } from "@/lib/messages";
 import { fetchReceivedEmail, verifyResendWebhook } from "@/lib/send-email";
-
-type WebhookTagMap =
-  | Record<string, string>
-  | { name: string; value: string }[]
-  | undefined;
-
-function getAppMessageId(tags: WebhookTagMap) {
-  if (!tags) {
-    return null;
-  }
-
-  if (Array.isArray(tags)) {
-    const match = tags.find((tag) => tag.name === "app_message_id");
-    return match?.value || null;
-  }
-
-  return tags.app_message_id || null;
-}
 
 function normalizeRecipients(values: string[] | undefined) {
   if (!values?.length) {
@@ -35,34 +13,6 @@ function normalizeRecipients(values: string[] | undefined) {
   }
 
   return values.map((value) => normalizeEmailAddress(value)).filter(Boolean);
-}
-
-async function handleOpenedOrClicked(
-  supabase: NonNullable<ReturnType<typeof getSupabaseServiceClient>>,
-  params: {
-    resendEmailId: string;
-    tags?: WebhookTagMap;
-    eventTime: string;
-    type: "email.opened" | "email.clicked";
-  }
-) {
-  const appMessageId = getAppMessageId(params.tags);
-  const message =
-    (appMessageId
-      ? await findMessageByAppTag(supabase, appMessageId)
-      : null) ||
-    (await findMessageByResendEmailId(supabase, params.resendEmailId));
-
-  if (!message) {
-    return;
-  }
-
-  if (params.type === "email.opened") {
-    await markMessageOpened(supabase, message.id, params.eventTime);
-    return;
-  }
-
-  await markMessageClicked(supabase, message.id, params.eventTime);
 }
 
 async function handleReceived(
@@ -149,7 +99,6 @@ export async function POST(request: NextRequest) {
     created_at: string;
     data: {
       email_id?: string;
-      tags?: WebhookTagMap;
       from?: string;
       to?: string[];
       received_for?: string[];
@@ -172,18 +121,6 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    if (
-      (event.type === "email.opened" || event.type === "email.clicked") &&
-      event.data.email_id
-    ) {
-      await handleOpenedOrClicked(supabase, {
-        resendEmailId: event.data.email_id,
-        tags: event.data.tags,
-        eventTime: event.created_at,
-        type: event.type,
-      });
-    }
-
     if (event.type === "email.received" && event.data.email_id) {
       await handleReceived(supabase, {
         email_id: event.data.email_id,

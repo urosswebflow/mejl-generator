@@ -1,5 +1,4 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { plainTextToHtml } from "@/lib/email-html";
 import type { MessageFolder, MessageRow } from "@/lib/messages";
 import { normalizeEmailAddress } from "@/lib/messages";
 
@@ -120,7 +119,6 @@ export async function insertOutboundMessage(
   }
 ) {
   const now = new Date().toISOString();
-  const html = plainTextToHtml(params.text);
   const threadId = await resolveThreadIdFromReply(supabase, params.inReplyTo);
 
   const { data, error } = await supabase
@@ -134,7 +132,7 @@ export async function insertOutboundMessage(
       to_address: params.to,
       subject: params.subject,
       body_text: params.text,
-      body_html: html,
+      body_html: null,
       in_reply_to: params.inReplyTo || null,
       thread_id: threadId,
       updated_at: now,
@@ -250,64 +248,6 @@ export async function findMessageByAppTag(
   }
 
   return (data as MessageRow | null) || null;
-}
-
-export async function markMessageOpened(
-  supabase: SupabaseClient,
-  messageId: string,
-  eventTime: string
-) {
-  const { data: existing, error: readError } = await supabase
-    .from("messages")
-    .select("open_count,opened_at")
-    .eq("id", messageId)
-    .maybeSingle();
-
-  if (readError || !existing) {
-    return;
-  }
-
-  const { error } = await supabase
-    .from("messages")
-    .update({
-      opened_at: existing.opened_at || eventTime,
-      open_count: (existing.open_count || 0) + 1,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", messageId);
-
-  if (error) {
-    throw new Error(error.message);
-  }
-}
-
-export async function markMessageClicked(
-  supabase: SupabaseClient,
-  messageId: string,
-  eventTime: string
-) {
-  const { data: existing, error: readError } = await supabase
-    .from("messages")
-    .select("click_count,clicked_at")
-    .eq("id", messageId)
-    .maybeSingle();
-
-  if (readError || !existing) {
-    return;
-  }
-
-  const { error } = await supabase
-    .from("messages")
-    .update({
-      clicked_at: existing.clicked_at || eventTime,
-      click_count: (existing.click_count || 0) + 1,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", messageId);
-
-  if (error) {
-    throw new Error(error.message);
-  }
 }
 
 export async function insertInboundMessage(

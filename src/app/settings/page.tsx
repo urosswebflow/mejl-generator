@@ -129,8 +129,9 @@ export default function SettingsPage() {
           <div>
             <h1 className="text-3xl font-bold">Mejlovi za slanje</h1>
             <p className="mt-2 text-sm text-zinc-400">
-              Dodaj email adrese sa kojih šalješ propozale. Svaki mejl mora biti
-              verifikovan u Resend-u (opcija A).
+              Dodaj email adrese sa kojih šalješ propozale. Slanje ide preko
+              Titan SMTP, pa koristi mailbox iz SMTP_USER (npr.
+              office@urosdev.com).
             </p>
           </div>
 

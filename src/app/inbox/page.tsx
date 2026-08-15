@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Eye, Hand, Inbox, Save, Send, Trash2 } from "lucide-react";
+import { Inbox, Save, Send, Trash2 } from "lucide-react";
 import { authFetch } from "@/lib/client-auth";
 import { buildReplyBody } from "@/lib/email-html";
 import type { MessageThreadSummary } from "@/lib/message-threads";
@@ -72,8 +72,11 @@ export default function InboxPage() {
   const [actionLoading, setActionLoading] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [messagesRefreshToken, setMessagesRefreshToken] = useState(0);
+  const [checkedThreadIds, setCheckedThreadIds] = useState<string[]>([]);
+  const [sentPopupOpen, setSentPopupOpen] = useState(false);
 
   const isThreadFolder = THREAD_FOLDERS.has(activeFolder);
+  const isSentFolder = activeFolder === "sent";
 
   const selectedMessage = useMemo(() => {
     if (isThreadFolder) {
@@ -223,6 +226,11 @@ export default function InboxPage() {
   ]);
 
   useEffect(() => {
+    setCheckedThreadIds([]);
+    setSentPopupOpen(false);
+  }, [activeFolder, selectedSenderEmailId]);
+
+  useEffect(() => {
     if (!selectedThreadId || !isThreadFolder) {
       setThreadMessages([]);
       setSelectedMessageId(null);
@@ -280,12 +288,34 @@ export default function InboxPage() {
     setSelectedMessageId(null);
     setThreadMessages([]);
     setReplyText("");
+    setSentPopupOpen(false);
+    setCheckedThreadIds([]);
   }
 
   function openThread(thread: MessageThreadSummary) {
     setSelectedThreadId(thread.id);
     setReplyText("");
     setFeedback("");
+
+    if (activeFolder === "sent") {
+      setSentPopupOpen(true);
+    }
+  }
+
+  function closeSentPopup() {
+    setSentPopupOpen(false);
+    setSelectedThreadId(null);
+    setThreadMessages([]);
+    setSelectedMessageId(null);
+    setReplyText("");
+  }
+
+  function toggleThreadChecked(threadId: string) {
+    setCheckedThreadIds((current) =>
+      current.includes(threadId)
+        ? current.filter((id) => id !== threadId)
+        : [...current, threadId]
+    );
   }
 
   function openMessage(message: MessageRow) {
@@ -353,8 +383,46 @@ export default function InboxPage() {
       setSelectedThreadId(null);
       setThreadMessages([]);
       setReplyText("");
+      setSentPopupOpen(false);
     } catch (error) {
       setFeedback(error instanceof Error ? error.message : "Akcija nije uspela.");
+    } finally {
+      setActionLoading(false);
+    }
+  }
+
+  async function deleteCheckedThreads() {
+    if (!checkedThreadIds.length) {
+      return;
+    }
+
+    setActionLoading(true);
+    setFeedback("");
+
+    try {
+      const response = await authFetch("/api/messages", {
+        method: "PATCH",
+        body: JSON.stringify({
+          folder: "trash",
+          threadIds: checkedThreadIds,
+        }),
+      });
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Brisanje nije uspelo.");
+      }
+
+      setCheckedThreadIds([]);
+      setSentPopupOpen(false);
+      setSelectedThreadId(null);
+      setThreadMessages([]);
+      setReplyText("");
+      setMessagesRefreshToken((value) => value + 1);
+    } catch (error) {
+      setFeedback(
+        error instanceof Error ? error.message : "Brisanje nije uspelo."
+      );
     } finally {
       setActionLoading(false);
     }
@@ -420,12 +488,26 @@ export default function InboxPage() {
             </p>
           </div>
 
-          <Link
-            href="/"
-            className="inline-flex shrink-0 items-center justify-center rounded-xl bg-zinc-800 px-4 py-3 text-sm font-semibold transition hover:bg-zinc-700"
-          >
-            Nazad
-          </Link>
+          <div className="flex shrink-0 items-center gap-3">
+            {isSentFolder && checkedThreadIds.length > 0 && (
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={() => void deleteCheckedThreads()}
+                title={`Obriši ${checkedThreadIds.length} izabranih`}
+                className="inline-flex h-12 w-12 items-center justify-center rounded-xl bg-red-950 text-red-300 transition hover:bg-red-900 disabled:opacity-50"
+              >
+                <Trash2 className="h-5 w-5" />
+              </button>
+            )}
+
+            <Link
+              href="/"
+              className="inline-flex shrink-0 items-center justify-center rounded-xl bg-zinc-800 px-4 py-3 text-sm font-semibold transition hover:bg-zinc-700"
+            >
+              Nazad
+            </Link>
+          </div>
         </div>
 
         {!isAuthenticated ? (
@@ -484,6 +566,7 @@ export default function InboxPage() {
                           setSelectedMessageId(null);
                           setThreadMessages([]);
                           setReplyText("");
+                          setSentPopupOpen(false);
                         }}
                         className={`flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left text-sm font-semibold transition ${
                           active
@@ -499,7 +582,13 @@ export default function InboxPage() {
                 </nav>
               </aside>
 
-              <section className="grid gap-4 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
+              <section
+                className={`grid gap-4 ${
+                  isSentFolder
+                    ? ""
+                    : "xl:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]"
+                }`}
+              >
                 <div className="rounded-2xl border border-zinc-800 bg-zinc-900">
                   <div className="border-b border-zinc-800 px-4 py-3 sm:px-5">
                     <h2 className="font-semibold capitalize">{activeFolder}</h2>
@@ -518,40 +607,22 @@ export default function InboxPage() {
                           const active = selectedThreadId === thread.id;
 
                           return (
-                            <li key={thread.id}>
+                            <li key={thread.id} className="relative">
                               <button
                                 type="button"
                                 onClick={() => openThread(thread)}
                                 className={`flex w-full items-start gap-3 px-4 py-4 text-left transition sm:px-5 ${
+                                  isSentFolder ? "pr-14 sm:pr-16" : ""
+                                } ${
                                   active
                                     ? "bg-zinc-800/80"
                                     : "hover:bg-zinc-800/50"
                                 }`}
                               >
                                 <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-2">
-                                    <p className="truncate font-semibold">
-                                      {thread.counterparty}
-                                    </p>
-                                    <div className="ml-auto flex shrink-0 items-center gap-2">
-                                      {thread.hasOpened && (
-                                        <span
-                                          title="Otvoreno"
-                                          className="inline-flex text-green-500"
-                                        >
-                                          <Eye className="h-4 w-4" />
-                                        </span>
-                                      )}
-                                      {thread.hasClicked && (
-                                        <span
-                                          title="Kliknut link"
-                                          className="inline-flex text-amber-400"
-                                        >
-                                          <Hand className="h-4 w-4" />
-                                        </span>
-                                      )}
-                                    </div>
-                                  </div>
+                                  <p className="truncate font-semibold">
+                                    {thread.counterparty}
+                                  </p>
                                   <p className="mt-1 truncate text-sm text-zinc-300">
                                     {formatThreadTitle(thread)}
                                   </p>
@@ -563,6 +634,21 @@ export default function InboxPage() {
                                   </p>
                                 </div>
                               </button>
+
+                              {isSentFolder && (
+                                <label
+                                  className="absolute right-4 top-4 z-10 flex h-8 w-8 items-center justify-center"
+                                  onClick={(event) => event.stopPropagation()}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checkedThreadIds.includes(thread.id)}
+                                    onChange={() => toggleThreadChecked(thread.id)}
+                                    className="h-5 w-5 cursor-pointer accent-green-500"
+                                    aria-label="Izaberi mejl"
+                                  />
+                                </label>
+                              )}
                             </li>
                           );
                         })}
@@ -587,29 +673,9 @@ export default function InboxPage() {
                               }`}
                             >
                               <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-2">
-                                  <p className="truncate font-semibold">
-                                    {getCounterparty(message)}
-                                  </p>
-                                  <div className="ml-auto flex shrink-0 items-center gap-2">
-                                    {message.opened_at && (
-                                      <span
-                                        title="Otvoreno"
-                                        className="inline-flex text-green-500"
-                                      >
-                                        <Eye className="h-4 w-4" />
-                                      </span>
-                                    )}
-                                    {message.clicked_at && (
-                                      <span
-                                        title="Kliknut link"
-                                        className="inline-flex text-amber-400"
-                                      >
-                                        <Hand className="h-4 w-4" />
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
+                                <p className="truncate font-semibold">
+                                  {getCounterparty(message)}
+                                </p>
                                 <p className="mt-1 truncate text-sm text-zinc-300">
                                   {message.subject || "(bez subject-a)"}
                                 </p>
@@ -628,6 +694,7 @@ export default function InboxPage() {
                   )}
                 </div>
 
+                {!isSentFolder && (
                 <div className="rounded-2xl border border-zinc-800 bg-zinc-900">
                   {isThreadFolder ? (
                     !selectedThread ? (
@@ -855,8 +922,127 @@ export default function InboxPage() {
                     </div>
                   )}
                 </div>
+                )}
               </section>
             </div>
+
+            {isSentFolder && sentPopupOpen && selectedThread && (
+              <div
+                className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 sm:items-center sm:p-6"
+                onClick={closeSentPopup}
+              >
+                <div
+                  className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-2xl border border-zinc-800 bg-zinc-900 shadow-xl"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <div className="border-b border-zinc-800 px-4 py-4 sm:px-6">
+                    <div className="flex flex-wrap items-start gap-3">
+                      <div className="min-w-0 flex-1">
+                        <h3 className="text-lg font-semibold">
+                          {formatThreadTitle(selectedThread)}
+                        </h3>
+                        <p className="mt-2 text-sm text-zinc-400">
+                          Za: {selectedThread.counterparty}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={actionLoading}
+                          onClick={() => updateThreadFolder("saved")}
+                          className="rounded-lg bg-zinc-800 px-3 py-2 text-xs font-semibold transition hover:bg-zinc-700 disabled:opacity-50"
+                        >
+                          Sačuvaj
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionLoading}
+                          onClick={() => updateThreadFolder("trash")}
+                          className="rounded-lg bg-red-950 px-3 py-2 text-xs font-semibold text-red-300 transition hover:bg-red-900 disabled:opacity-50"
+                        >
+                          Trash
+                        </button>
+                        <button
+                          type="button"
+                          onClick={closeSentPopup}
+                          className="rounded-lg bg-zinc-800 px-3 py-2 text-xs font-semibold transition hover:bg-zinc-700"
+                        >
+                          Zatvori
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6">
+                    {threadLoading ? (
+                      <p className="text-sm text-zinc-400">Učitavanje...</p>
+                    ) : (
+                      <div className="space-y-4">
+                        {threadMessages.map((message) => (
+                          <article
+                            key={message.id}
+                            className={`rounded-xl border px-4 py-4 ${
+                              message.direction === "outbound"
+                                ? "border-green-900/60 bg-green-950/20"
+                                : "border-zinc-800 bg-zinc-950/40"
+                            }`}
+                          >
+                            <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+                              <span className="font-semibold text-zinc-300">
+                                {message.direction === "outbound"
+                                  ? "Poslato"
+                                  : "Primljeno"}
+                              </span>
+                              <span>{formatDate(message.created_at)}</span>
+                            </div>
+                            <p className="text-sm text-zinc-400">
+                              Od: {message.from_address}
+                            </p>
+                            <p className="text-sm text-zinc-400">
+                              Za: {message.to_address}
+                            </p>
+                            <pre className="mt-3 whitespace-pre-wrap font-sans text-sm leading-6 text-zinc-200">
+                              {message.body_text || ""}
+                            </pre>
+                          </article>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="border-t border-zinc-800 px-4 py-4 sm:px-6">
+                    <div className="mb-3 flex items-center justify-between gap-3">
+                      <h4 className="font-semibold">Reply</h4>
+                      <button
+                        type="button"
+                        onClick={prepareReplyTemplate}
+                        className="text-xs font-semibold text-zinc-400 transition hover:text-zinc-200"
+                      >
+                        Ubaci quoted original
+                      </button>
+                    </div>
+
+                    <textarea
+                      value={replyText}
+                      onChange={(e) => setReplyText(e.target.value)}
+                      rows={6}
+                      placeholder="Napiši odgovor..."
+                      className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-3 text-sm outline-none focus:border-zinc-500"
+                    />
+
+                    <button
+                      type="button"
+                      onClick={sendReply}
+                      disabled={replyLoading || !replyText.trim()}
+                      className="mt-3 rounded-xl bg-green-700 px-5 py-3 text-sm font-semibold transition hover:bg-green-600 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {replyLoading ? "Slanje..." : "Pošalji reply"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {feedback && (
               <p className="mt-4 text-center text-sm text-zinc-300">{feedback}</p>
