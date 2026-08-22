@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getUserFromRequest } from "@/lib/api-auth";
-import { extractEmailFromWebsite } from "@/lib/extract-email-from-website";
+import { extractFromWebsite } from "@/lib/extract-from-website";
 import { geocodeCity } from "@/lib/google-geocode";
 import { parseLeadLimit } from "@/lib/limits";
 import {
@@ -80,12 +80,15 @@ async function buildLeads(
   for (const place of filteredPlaces) {
     const address = place.formatted_address || city;
     let email = "";
+    let owner = "";
 
     if (extractEmail && place.place_id) {
       const { websiteUrl } = await fetchPlaceWebsite(apiKey, place.place_id);
 
       if (websiteUrl) {
-        email = (await extractEmailFromWebsite(websiteUrl)) || "";
+        const extracted = await extractFromWebsite(websiteUrl);
+        email = extracted.email || "";
+        owner = extracted.owner || "";
       }
     }
 
@@ -101,7 +104,7 @@ async function buildLeads(
         lng: place.geometry?.location?.lng,
       }),
       email,
-      owner: "",
+      owner,
       reviews: place.user_ratings_total || 0,
       rating: place.rating || null,
     });

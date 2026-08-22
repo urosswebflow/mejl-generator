@@ -2574,7 +2574,7 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                       className="h-4 w-4 rounded border-zinc-600 bg-zinc-950"
                     />
                     <span className="text-sm font-medium text-zinc-200">
-                      Email
+                      Email i vlasnik sa sajta
                     </span>
                   </label>
                 </div>
