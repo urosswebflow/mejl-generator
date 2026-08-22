@@ -55,6 +55,23 @@ export function passesReviewFilter(
   return true;
 }
 
+/** Koliko kandidata sakupiti pre filtera za sajt/recenzije (inace ostane malo rezultata). */
+export function computeCollectionTarget(limit: number, filters: SearchFilters) {
+  let multiplier = 2;
+
+  if (filters.reviewsMin !== null || filters.reviewsMax !== null) {
+    multiplier += 5;
+  }
+
+  if (filters.websiteFilter === "required") {
+    multiplier += 8;
+  } else if (filters.websiteFilter === "forbidden") {
+    multiplier += 2;
+  }
+
+  return Math.min(Math.max(limit * multiplier, limit + 40), 1000);
+}
+
 export function parseSearchFilters(searchParams: {
   websiteFilter?: string | null;
   reviewsMin?: string | null;

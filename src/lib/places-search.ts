@@ -9,6 +9,7 @@ import {
 import {
   detectCategory,
   getNearbyKeyword,
+  getNearbyPlaceType,
   type ProfessionCategory,
 } from "@/lib/profession-categories";
 import { normalizeText } from "@/lib/text-normalize";
@@ -36,6 +37,20 @@ function passesCityAddressFallback(place: PlaceResult, city: string) {
 
   if (!normalizedCity || !normalizedAddress) {
     return false;
+  }
+
+  if (
+    ["new york", "nyc", "new york city"].includes(normalizedCity)
+  ) {
+    return (
+      /\bnew york\b/.test(normalizedAddress) ||
+      /\bmanhattan\b/.test(normalizedAddress) ||
+      /\bbrooklyn\b/.test(normalizedAddress) ||
+      /\bqueens\b/.test(normalizedAddress) ||
+      /\bbronx\b/.test(normalizedAddress) ||
+      /\bstaten island\b/.test(normalizedAddress) ||
+      /\bny\b/.test(normalizedAddress)
+    );
   }
 
   return normalizedAddress.includes(normalizedCity);
@@ -94,13 +109,38 @@ function passesContextFilter(
   profession: string,
   category: ProfessionCategory | null
 ) {
-  if (!category) {
+  const placeTypes = place.types || [];
+
+  if (category?.irrelevantTypes?.some((type) => placeTypes.includes(type))) {
+    return false;
+  }
+
+  if (category?.acceptTypes?.some((type) => placeTypes.includes(type))) {
     return true;
   }
 
-  const placeTypes = place.types || [];
-  if (category.irrelevantTypes?.some((type) => placeTypes.includes(type))) {
-    return false;
+  if (!category) {
+    const normalizedProfession = normalizeText(profession);
+
+    if (/\bhotel\b|\bhoteli\b|\bmotel\b/.test(normalizedProfession)) {
+      if (placeTypes.some((type) => ["campground", "rv_park"].includes(type))) {
+        return false;
+      }
+
+      if (placeTypes.includes("lodging")) {
+        return true;
+      }
+
+      const searchableText = normalizeText(
+        `${place.name || ""} ${place.formatted_address || ""}`
+      );
+
+      return /\bhotel\b|\bmotel\b|\binn\b|\blodge\b|\bhostel\b/.test(
+        searchableText
+      );
+    }
+
+    return true;
   }
 
   const searchableText = normalizeText(
@@ -134,6 +174,7 @@ export function buildSearchQueries(profession: string, city: string) {
   const queryPhrases = new Set<string>([
     `${trimmedProfession} ${trimmedCity}`,
     `${trimmedProfession} u ${trimmedCity}`,
+    `${trimmedProfession} in ${trimmedCity}`,
   ]);
 
   const category = detectCategory(normalizedProfession);
@@ -142,11 +183,13 @@ export function buildSearchQueries(profession: string, city: string) {
   if (category) {
     for (const phrase of category.phrases) {
       queryPhrases.add(`${phrase} ${trimmedCity}`);
+      queryPhrases.add(`${phrase} in ${trimmedCity}`);
       corePhrases.push(phrase);
     }
   } else {
     const genericPhrases = [
       `${trimmedProfession} blizu ${trimmedCity}`,
+      `${trimmedProfession} near ${trimmedCity}`,
       `${trimmedProfession} usluge ${trimmedCity}`,
       `${trimmedProfession} firma ${trimmedCity}`,
       `${trimmedProfession} radnja ${trimmedCity}`,
@@ -160,8 +203,16 @@ export function buildSearchQueries(profession: string, city: string) {
     }
   }
 
+  if (/\bhotel\b|\bhoteli\b/.test(normalizedProfession)) {
+    queryPhrases.add(`hotels in ${trimmedCity}`);
+    queryPhrases.add(`hotel ${trimmedCity}`);
+    queryPhrases.add(`hotels ${trimmedCity}`);
+    queryPhrases.add(`boutique hotel ${trimmedCity}`);
+    queryPhrases.add(`motel ${trimmedCity}`);
+  }
+
   const districts = getDistrictsForCity(trimmedCity);
-  const uniqueCore = [...new Set(corePhrases)].slice(0, 6);
+  const uniqueCore = [...new Set(corePhrases)].slice(0, 8);
 
   for (const district of districts) {
     for (const phrase of uniqueCore) {
@@ -192,15 +243,31 @@ async function fetchNearbyPlacesPage(
   apiKey: string,
   cell: GridCell,
   keyword: string,
+  placeType?: string | null,
   pageToken?: string
 ) {
   const baseUrl = "https://maps.googleapis.com/maps/api/place/nearbysearch/json";
 
-  const url = pageToken
-    ? `${baseUrl}?pagetoken=${pageToken}&key=${apiKey}`
-    : `${baseUrl}?location=${cell.lat},${cell.lng}&radius=${cell.radiusMeters}&keyword=${encodeURIComponent(keyword)}&key=${apiKey}`;
+  if (pageToken) {
+    const url = `${baseUrl}?pagetoken=${pageToken}&key=${apiKey}`;
+    const response = await fetch(url);
+    return response.json();
+  }
 
-  const response = await fetch(url);
+  const url = new URL(baseUrl);
+  url.searchParams.set("location", `${cell.lat},${cell.lng}`);
+  url.searchParams.set("radius", String(cell.radiusMeters));
+  url.searchParams.set("key", apiKey);
+
+  if (placeType) {
+    url.searchParams.set("type", placeType);
+  }
+
+  if (keyword.trim()) {
+    url.searchParams.set("keyword", keyword.trim());
+  }
+
+  const response = await fetch(url.toString());
   return response.json();
 }
 
@@ -278,10 +345,10 @@ export async function runTextSearchQueries(
   apiKey: string,
   queries: string[],
   collector: PlacesCollector,
-  limit: number
+  targetCount: number
 ) {
   for (const query of queries) {
-    if (collector.filteredCount() >= limit) {
+    if (collector.filteredCount() >= targetCount) {
       break;
     }
 
@@ -297,21 +364,22 @@ export async function runGridNearbySearch(
   bounds: CitySearchBounds,
   keyword: string,
   collector: PlacesCollector,
-  limit: number
+  targetCount: number,
+  placeType?: string | null
 ) {
-  const gridSize = gridSizeForLimit(limit);
+  const gridSize = gridSizeForLimit(targetCount);
   const cells = buildSearchGrid(bounds.viewport, gridSize);
 
   for (const cell of cells) {
-    if (collector.filteredCount() >= limit) {
+    if (collector.filteredCount() >= targetCount) {
       break;
     }
 
     const results = await collectPaginatedResults((pageToken) =>
-      fetchNearbyPlacesPage(apiKey, cell, keyword, pageToken)
+      fetchNearbyPlacesPage(apiKey, cell, keyword, placeType, pageToken)
     );
     collector.addResults(results);
   }
 }
 
-export { detectCategory, getNearbyKeyword };
+export { detectCategory, getNearbyKeyword, getNearbyPlaceType };

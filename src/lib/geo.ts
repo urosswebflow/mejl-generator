@@ -92,7 +92,8 @@ export function buildSearchGrid(
 }
 
 export function gridSizeForLimit(limit: number): number {
-  if (limit >= 150) return 4;
-  if (limit >= 80) return 3;
+  if (limit >= 150) return 6;
+  if (limit >= 100) return 5;
+  if (limit >= 50) return 4;
   return 3;
 }

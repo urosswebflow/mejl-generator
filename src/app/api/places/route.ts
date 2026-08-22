@@ -12,19 +12,46 @@ import {
   detectCategory,
   filterPlaces,
   getNearbyKeyword,
+  getNearbyPlaceType,
   runGridNearbySearch,
   runTextSearchQueries,
   type PlaceResult,
 } from "@/lib/places-search";
 import { buildGoogleMapsUrl } from "@/lib/google-maps-url";
 import {
+  computeCollectionTarget,
   parseSearchFilters,
   passesReviewFilter,
 } from "@/lib/search-filters";
 import { normalizeText } from "@/lib/text-normalize";
 
-export const maxDuration = 60;
+export const maxDuration = 120;
 export const dynamic = "force-dynamic";
+
+const WEBSITE_CHECK_CONCURRENCY = 8;
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  mapper: (item: T) => Promise<R>
+) {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+
+  async function worker() {
+    while (nextIndex < items.length) {
+      const currentIndex = nextIndex;
+      nextIndex += 1;
+      results[currentIndex] = await mapper(items[currentIndex]);
+    }
+  }
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, items.length) }, () => worker())
+  );
+
+  return results;
+}
 
 async function finalizeFilteredPlaces(
   apiKey: string,
@@ -50,25 +77,33 @@ async function finalizeFilteredPlaces(
     return reviewFiltered.slice(0, limit);
   }
 
-  const matched: PlaceResult[] = [];
+  const websiteMultiplier = websiteFilter === "required" ? 10 : 4;
+  const scanPool = reviewFiltered.slice(
+    0,
+    Math.min(reviewFiltered.length, limit * websiteMultiplier)
+  );
 
-  for (const place of reviewFiltered) {
-    if (matched.length >= limit) {
-      break;
+  const checked = await mapWithConcurrency(
+    scanPool,
+    WEBSITE_CHECK_CONCURRENCY,
+    async (place) => {
+      if (!place.place_id) {
+        return { place, passes: false };
+      }
+
+      const { hasWebsite } = await fetchPlaceWebsite(apiKey, place.place_id);
+
+      return {
+        place,
+        passes: passesWebsiteFilter(hasWebsite, websiteFilter),
+      };
     }
+  );
 
-    if (!place.place_id) {
-      continue;
-    }
-
-    const { hasWebsite } = await fetchPlaceWebsite(apiKey, place.place_id);
-
-    if (passesWebsiteFilter(hasWebsite, websiteFilter)) {
-      matched.push(place);
-    }
-  }
-
-  return matched;
+  return checked
+    .filter((entry) => entry.passes)
+    .map((entry) => entry.place)
+    .slice(0, limit);
 }
 
 async function buildLeads(
@@ -158,6 +193,8 @@ export async function GET(request: NextRequest) {
   const category = detectCategory(normalizeText(profession));
   const queries = buildSearchQueries(profession, city);
   const nearbyKeyword = getNearbyKeyword(profession, category);
+  const nearbyPlaceType = getNearbyPlaceType(category);
+  const collectionTarget = computeCollectionTarget(limit, filters);
 
   const allPlacesMap = new Map<string, PlaceResult>();
   const collector = createPlacesCollector(
@@ -168,18 +205,19 @@ export async function GET(request: NextRequest) {
     cityBounds
   );
 
-  await runTextSearchQueries(apiKey, queries, collector, limit);
+  await runTextSearchQueries(apiKey, queries, collector, collectionTarget);
 
   let gridUsed = false;
 
-  if (collector.filteredCount() < limit) {
+  if (collector.filteredCount() < collectionTarget || nearbyPlaceType) {
     gridUsed = true;
     await runGridNearbySearch(
       apiKey,
       cityBounds,
       nearbyKeyword,
       collector,
-      limit
+      collectionTarget,
+      nearbyPlaceType
     );
   }
 
@@ -213,7 +251,9 @@ export async function GET(request: NextRequest) {
       rawCount,
       filteredCount: baseFiltered.length,
       returnedCount: leads.length,
+      collectionTarget,
       gridUsed,
+      nearbyPlaceType,
       extractEmail: filters.extractEmail,
     },
   });

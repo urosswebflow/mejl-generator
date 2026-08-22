@@ -3,6 +3,7 @@ import {
   type CitySearchBounds,
   type CityViewport,
 } from "@/lib/geo";
+import { normalizeText } from "@/lib/text-normalize";
 
 type GeocodeGeometry = {
   location?: { lat?: number; lng?: number };
@@ -73,7 +74,45 @@ function resolveGeocodeRegion(country: string) {
     return "mk";
   }
 
+  if (
+    [
+      "united states",
+      "usa",
+      "us",
+      "u s a",
+      "sjedinjene americke drzave",
+      "sjedinjene američke države",
+    ].includes(normalized)
+  ) {
+    return "us";
+  }
+
+  if (["ujedinjeno kraljevstvo", "united kingdom", "uk", "gb"].includes(normalized)) {
+    return "gb";
+  }
+
   return null;
+}
+
+function normalizeGeocodeAddress(city: string, country: string) {
+  const normalizedCity = normalizeText(city);
+  const normalizedCountry = normalizeText(country);
+
+  if (
+    ["new york", "nyc", "new york city"].includes(normalizedCity) &&
+    ["united states", "usa", "us", "u s a"].includes(normalizedCountry)
+  ) {
+    return "New York City, NY, USA";
+  }
+
+  if (
+    normalizedCity === "los angeles" &&
+    ["united states", "usa", "us", "u s a"].includes(normalizedCountry)
+  ) {
+    return "Los Angeles, CA, USA";
+  }
+
+  return `${city.trim()}, ${country.trim()}`;
 }
 
 /** Geokodira grad + državu i vraća centar + radius za filter i mrežu pretrage. */
@@ -89,7 +128,7 @@ export async function geocodeCity(
     return null;
   }
 
-  const address = `${trimmedCity}, ${trimmedCountry}`;
+  const address = normalizeGeocodeAddress(trimmedCity, trimmedCountry);
   const region = resolveGeocodeRegion(trimmedCountry);
   const regionParam = region ? `&region=${region}` : "";
   const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(address)}${regionParam}&key=${apiKey}`;

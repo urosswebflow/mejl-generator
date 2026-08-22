@@ -4,6 +4,10 @@ export type ProfessionCategory = {
   matchers: string[];
   phrases: string[];
   irrelevantTypes?: string[];
+  /** Google Places type for Nearby Search (npr. lodging za hotele). */
+  placeType?: string;
+  /** Ako place ima bilo koji od ovih tipova, prolazi context filter. */
+  acceptTypes?: string[];
 };
 
 export const PROFESSION_CATEGORIES: ProfessionCategory[] = [
@@ -149,18 +153,52 @@ export const PROFESSION_CATEGORIES: ProfessionCategory[] = [
     irrelevantTypes: ["restaurant", "car_repair", "beauty_salon"],
   },
   {
-    matchers: ["vila", "apartman", "smeštaj", "smestaj", "prenociste"],
+    matchers: ["vila", "apartman"],
     phrases: [
       "apartmani",
       "apartman",
       "vila",
-      "smeštaj",
-      "smestaj",
       "izdavanje apartmana",
-      "prenoćište",
-      "prenociste",
     ],
     irrelevantTypes: ["car_repair", "beauty_salon", "hair_care"],
+  },
+  {
+    matchers: [
+      "hotel",
+      "hoteli",
+      "motel",
+      "moteli",
+      "hostel",
+      "hosteli",
+      "lodging",
+      "accommodation",
+      "smeštaj",
+      "smestaj",
+      "prenociste",
+      "prenoćište",
+    ],
+    phrases: [
+      "hotel",
+      "hotels",
+      "motel",
+      "motels",
+      "inn",
+      "lodging",
+      "boutique hotel",
+      "hostel",
+      "bed and breakfast",
+    ],
+    placeType: "lodging",
+    acceptTypes: ["lodging"],
+    irrelevantTypes: [
+      "campground",
+      "rv_park",
+      "parking",
+      "gas_station",
+      "restaurant",
+      "grocery_or_supermarket",
+      "store",
+    ],
   },
 ];
 
@@ -193,4 +231,8 @@ export function getNearbyKeyword(
   }
 
   return profession.trim();
+}
+
+export function getNearbyPlaceType(category: ProfessionCategory | null) {
+  return category?.placeType || null;
 }
