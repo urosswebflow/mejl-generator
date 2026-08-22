@@ -116,6 +116,9 @@ export async function insertOutboundMessage(
     subject: string;
     text: string;
     inReplyTo?: string | null;
+    rfcMessageId?: string | null;
+    rfcInReplyTo?: string | null;
+    rfcReferences?: string | null;
   }
 ) {
   const now = new Date().toISOString();
@@ -134,6 +137,9 @@ export async function insertOutboundMessage(
       body_text: params.text,
       body_html: null,
       in_reply_to: params.inReplyTo || null,
+      rfc_message_id: params.rfcMessageId || null,
+      rfc_in_reply_to: params.rfcInReplyTo || null,
+      rfc_references: params.rfcReferences || null,
       thread_id: threadId,
       updated_at: now,
     })
@@ -153,22 +159,46 @@ export async function insertOutboundMessage(
   } as MessageRow;
 }
 
-export async function attachResendEmailId(
+export async function attachOutboundIds(
   supabase: SupabaseClient,
   messageId: string,
-  resendEmailId: string
+  params: {
+    resendEmailId?: string | null;
+    rfcMessageId?: string | null;
+  }
 ) {
+  const patch: Record<string, string> = {
+    updated_at: new Date().toISOString(),
+  };
+
+  if (params.resendEmailId) {
+    patch.resend_email_id = params.resendEmailId;
+  }
+
+  if (params.rfcMessageId) {
+    patch.rfc_message_id = params.rfcMessageId;
+  }
+
+  if (!params.resendEmailId && !params.rfcMessageId) {
+    return;
+  }
+
   const { error } = await supabase
     .from("messages")
-    .update({
-      resend_email_id: resendEmailId,
-      updated_at: new Date().toISOString(),
-    })
+    .update(patch)
     .eq("id", messageId);
 
   if (error) {
     throw new Error(error.message);
   }
+}
+
+export async function attachResendEmailId(
+  supabase: SupabaseClient,
+  messageId: string,
+  resendEmailId: string
+) {
+  await attachOutboundIds(supabase, messageId, { resendEmailId });
 }
 
 export async function findMessageById(

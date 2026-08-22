@@ -28,10 +28,14 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  const kindParam = request.nextUrl.searchParams.get("kind");
+  const kind = kindParam === "outreach" ? "outreach" : "manual";
+
   const { data, error } = await supabase
     .from("sender_emails")
     .select("id,email,created_at")
     .eq("user_id", user.id)
+    .eq("kind", kind)
     .order("created_at", { ascending: true });
 
   if (error) {
@@ -79,6 +83,7 @@ export async function POST(request: NextRequest) {
     .insert({
       user_id: user.id,
       email,
+      kind: "manual",
     })
     .select("id,email,created_at")
     .single();
@@ -127,7 +132,8 @@ export async function DELETE(request: NextRequest) {
     .from("sender_emails")
     .delete()
     .eq("id", id)
-    .eq("user_id", user.id);
+    .eq("user_id", user.id)
+    .eq("kind", "manual");
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });

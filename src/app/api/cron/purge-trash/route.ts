@@ -1,25 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServiceClient } from "@/lib/api-auth";
+import { isCronAuthorized } from "@/lib/cron-auth";
 import { purgeExpiredTrash } from "@/lib/message-store";
 
-function isAuthorized(request: NextRequest) {
-  const cronSecret = process.env.CRON_SECRET?.trim();
-
-  if (!cronSecret) {
-    return false;
-  }
-
-  const authHeader = request.headers.get("authorization");
-
-  if (authHeader === `Bearer ${cronSecret}`) {
-    return true;
-  }
-
-  return request.headers.get("x-cron-secret") === cronSecret;
-}
-
 export async function GET(request: NextRequest) {
-  if (!isAuthorized(request)) {
+  if (!isCronAuthorized(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

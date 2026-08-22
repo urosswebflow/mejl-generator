@@ -5,7 +5,7 @@ import {
 } from "@/lib/api-auth";
 import { buildReplySubject } from "@/lib/email-html";
 import {
-  attachResendEmailId,
+  attachOutboundIds,
   findLatestOutboundMessageToRecipient,
   findMessageById,
   insertOutboundMessage,
@@ -152,6 +152,15 @@ export async function POST(request: NextRequest) {
       subject = buildReplySubject(replySource.subject || subject);
     }
 
+    const rfcInReplyTo = replySource?.rfc_message_id || null;
+    const rfcReferences = [
+      replySource?.rfc_references,
+      replySource?.rfc_message_id,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+
     const message = await insertOutboundMessage(supabase, {
       userId: user.id,
       senderEmailId: senderRow.id,
@@ -160,6 +169,8 @@ export async function POST(request: NextRequest) {
       subject,
       text: proposal,
       inReplyTo,
+      rfcInReplyTo,
+      rfcReferences: rfcReferences || null,
     });
 
     const sendResult = await sendEmail({
@@ -168,10 +179,15 @@ export async function POST(request: NextRequest) {
       subject,
       text: proposal,
       tags: [{ name: "app_message_id", value: message.id }],
+      inReplyToHeader: rfcInReplyTo,
+      referencesHeader: rfcReferences || rfcInReplyTo,
     });
 
     if (sendResult?.id) {
-      await attachResendEmailId(supabase, message.id, sendResult.id);
+      await attachOutboundIds(supabase, message.id, {
+        resendEmailId: sendResult.id,
+        rfcMessageId: sendResult.id,
+      });
     }
 
     return NextResponse.json({

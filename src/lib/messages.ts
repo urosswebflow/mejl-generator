@@ -21,6 +21,9 @@ export type MessageRow = {
   click_count: number;
   in_reply_to: string | null;
   thread_id: string | null;
+  rfc_message_id: string | null;
+  rfc_in_reply_to: string | null;
+  rfc_references: string | null;
   trashed_at: string | null;
   created_at: string;
   updated_at: string;

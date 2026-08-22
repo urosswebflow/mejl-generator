@@ -103,6 +103,11 @@ export async function POST(request: NextRequest) {
     }
 
     const subject = buildReplySubject(original.subject || "");
+    const rfcInReplyTo = original.rfc_message_id || null;
+    const rfcReferences = [original.rfc_references, original.rfc_message_id]
+      .filter(Boolean)
+      .join(" ")
+      .trim();
 
     const message = await insertOutboundMessage(supabase, {
       userId: user.id,
@@ -112,6 +117,8 @@ export async function POST(request: NextRequest) {
       subject,
       text: replyText,
       inReplyTo: original.id,
+      rfcInReplyTo,
+      rfcReferences: rfcReferences || null,
     });
 
     const sendResult = await sendEmail({
@@ -119,6 +126,8 @@ export async function POST(request: NextRequest) {
       to: normalizedTo,
       subject,
       text: replyText,
+      inReplyToHeader: rfcInReplyTo,
+      referencesHeader: rfcReferences || rfcInReplyTo,
       tags: [{ name: "app_message_id", value: message.id }],
     });
 

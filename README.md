@@ -37,7 +37,13 @@ RESEND_ACCOUNTS=[{"id":"account-1","apiKey":"re_...","webhookSecret":"whsec_..."
 
 ### Cron
 
-- `CRON_SECRET` — za `/api/cron/purge-trash` (Vercel cron briše Trash stariji od 30 dana)
+- `CRON_SECRET` — za `/api/cron/purge-trash` i `/api/cron/outreach`
+- `EMAIL_ENCRYPTION_KEY` — obavezno za Outreach SMTP lozinke (npr. `openssl rand -hex 32`)
+
+Vercel cron:
+
+- `/api/cron/purge-trash` — 03:00 UTC, briše Trash stariji od 30 dana
+- `/api/cron/outreach` — svakih 5 minuta (na Vercel Hobby planu cron može biti samo jednom dnevno; Pro je potreban za 5-min interval)
 
 ## Inbox / Resend webhook
 

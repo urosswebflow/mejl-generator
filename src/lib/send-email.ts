@@ -6,7 +6,32 @@ import {
   getResendAccounts,
 } from "@/lib/resend-accounts";
 
-function getSmtpConfig() {
+export type SmtpAccountConfig = {
+  host: string;
+  port: number;
+  user: string;
+  pass: string;
+  secure: boolean;
+  imapHost?: string | null;
+  imapPort?: number | null;
+  imapUser?: string | null;
+  imapPass?: string | null;
+  sentFolder?: string | null;
+};
+
+export type SendEmailParams = {
+  from: string;
+  to: string;
+  subject: string;
+  text: string;
+  replyTo?: string;
+  tags?: { name: string; value: string }[];
+  inReplyToHeader?: string | null;
+  referencesHeader?: string | null;
+  account?: SmtpAccountConfig;
+};
+
+function getEnvSmtpConfig() {
   const host = process.env.SMTP_HOST?.trim() || "";
   const user = process.env.SMTP_USER?.trim() || "";
   const pass = process.env.SMTP_PASS ?? "";
@@ -22,7 +47,7 @@ function getSmtpConfig() {
   return { host, port, user, pass, secure: Boolean(secure) };
 }
 
-function getImapConfig() {
+function getEnvImapConfig() {
   const host = process.env.IMAP_HOST?.trim() || "";
   const user = process.env.IMAP_USER?.trim() || process.env.SMTP_USER?.trim() || "";
   const pass = process.env.IMAP_PASS ?? process.env.SMTP_PASS ?? "";
@@ -35,6 +60,24 @@ function getImapConfig() {
   return { host, port, user, pass };
 }
 
+export function envSmtpAsAccount(): SmtpAccountConfig {
+  const smtp = getEnvSmtpConfig();
+  const imap = getEnvImapConfig();
+
+  return {
+    host: smtp.host,
+    port: smtp.port,
+    user: smtp.user,
+    pass: smtp.pass,
+    secure: smtp.secure,
+    imapHost: imap?.host || null,
+    imapPort: imap?.port || null,
+    imapUser: imap?.user || null,
+    imapPass: imap?.pass || null,
+    sentFolder: process.env.IMAP_SENT_FOLDER?.trim() || null,
+  };
+}
+
 async function buildRawRfc822(mail: {
   from: string;
   to: string;
@@ -42,6 +85,8 @@ async function buildRawRfc822(mail: {
   text: string;
   replyTo?: string;
   messageId?: string | null;
+  inReplyToHeader?: string | null;
+  referencesHeader?: string | null;
 }) {
   const compiler = nodemailer.createTransport({
     streamTransport: true,
@@ -56,16 +101,22 @@ async function buildRawRfc822(mail: {
     text: mail.text,
     replyTo: mail.replyTo,
     messageId: mail.messageId || undefined,
+    inReplyTo: mail.inReplyToHeader || undefined,
+    references: mail.referencesHeader || undefined,
   });
 
   return info.message as Buffer;
 }
 
-async function resolveSentMailbox(client: ImapFlow) {
-  const configured = process.env.IMAP_SENT_FOLDER?.trim();
+async function resolveSentMailbox(client: ImapFlow, configured?: string | null) {
+  if (configured?.trim()) {
+    return configured.trim();
+  }
 
-  if (configured) {
-    return configured;
+  const envConfigured = process.env.IMAP_SENT_FOLDER?.trim();
+
+  if (envConfigured) {
+    return envConfigured;
   }
 
   const mailboxes = await client.list();
@@ -79,30 +130,33 @@ async function resolveSentMailbox(client: ImapFlow) {
     /(^|[./])(sent|sent items|sent messages)$/i.test(mailbox.path)
   );
 
-  return sentByName?.path || "Sent";
+  return sentByName?.path || "[Gmail]/Sent Mail";
 }
 
-async function appendToSentFolder(raw: Buffer) {
-  const imap = getImapConfig();
+async function appendToSentFolder(raw: Buffer, account: SmtpAccountConfig) {
+  const host = account.imapHost?.trim();
+  const user = account.imapUser?.trim() || account.user;
+  const pass = account.imapPass ?? account.pass;
+  const port = account.imapPort || 993;
 
-  if (!imap) {
+  if (!host || !user || !pass) {
     return;
   }
 
   const client = new ImapFlow({
-    host: imap.host,
-    port: imap.port,
+    host,
+    port,
     secure: true,
     auth: {
-      user: imap.user,
-      pass: imap.pass,
+      user,
+      pass,
     },
     logger: false,
   });
 
   try {
     await client.connect();
-    const mailbox = await resolveSentMailbox(client);
+    const mailbox = await resolveSentMailbox(client, account.sentFolder);
     await client.append(mailbox, raw, ["\\Seen"]);
   } finally {
     try {
@@ -113,9 +167,9 @@ async function appendToSentFolder(raw: Buffer) {
   }
 }
 
-function smtpErrorMessage(error: unknown) {
+function smtpErrorMessage(error: unknown, providerLabel: string) {
   if (!(error instanceof Error)) {
-    return "Titan SMTP nije uspeo da pošalje mejl.";
+    return `${providerLabel} SMTP nije uspeo da pošalje mejl.`;
   }
 
   const code =
@@ -126,43 +180,45 @@ function smtpErrorMessage(error: unknown) {
       : "";
 
   if (code === "EAUTH" || /auth/i.test(error.message) || /535/.test(response)) {
-    return "Titan SMTP prijava nije uspela. Proveri lozinku mailboxa, Enable Titan on Other Apps i da 2FA nije uključen.";
+    return `${providerLabel} SMTP prijava nije uspela. Proveri app password i da je IMAP/SMTP uključen.`;
   }
 
   if (code === "ECONNECTION" || code === "ETIMEDOUT" || code === "ESOCKET") {
-    return "Nije uspela veza sa Titan SMTP serverom. Proveri SMTP_HOST i port 465.";
+    return `Nije uspela veza sa ${providerLabel} SMTP serverom.`;
   }
 
-  return error.message || "Titan SMTP nije uspeo da pošalje mejl.";
+  return error.message || `${providerLabel} SMTP nije uspeo da pošalje mejl.`;
 }
 
-export async function sendEmail(params: {
-  from: string;
-  to: string;
-  subject: string;
-  text: string;
-  replyTo?: string;
-  tags?: { name: string; value: string }[];
-}) {
-  const smtp = getSmtpConfig();
+export async function sendEmail(params: SendEmailParams) {
+  const account = params.account || envSmtpAsAccount();
   const from = params.from.trim();
-  const smtpUser = smtp.user.toLowerCase();
+  const smtpUser = account.user.toLowerCase();
+  const isEnvAccount = !params.account;
+
+  if (from.toLowerCase() !== smtpUser && isEnvAccount) {
+    throw new Error(
+      `Titan SMTP šalje samo sa ${account.user}. Izaberi taj mejl kao pošiljaoca.`
+    );
+  }
 
   if (from.toLowerCase() !== smtpUser) {
     throw new Error(
-      `Titan SMTP šalje samo sa ${smtp.user}. Izaberi taj mejl kao pošiljaoca.`
+      `SMTP šalje samo sa ${account.user}. Izaberi taj nalog kao pošiljaoca.`
     );
   }
 
   const transporter = nodemailer.createTransport({
-    host: smtp.host,
-    port: smtp.port,
-    secure: smtp.secure,
+    host: account.host,
+    port: account.port,
+    secure: account.secure,
     auth: {
-      user: smtp.user,
-      pass: smtp.pass,
+      user: account.user,
+      pass: account.pass,
     },
   });
+
+  const providerLabel = isEnvAccount ? "Titan" : "Outreach";
 
   try {
     const info = await transporter.sendMail({
@@ -171,6 +227,8 @@ export async function sendEmail(params: {
       subject: params.subject,
       text: params.text,
       replyTo: params.replyTo,
+      inReplyTo: params.inReplyToHeader || undefined,
+      references: params.referencesHeader || undefined,
     });
 
     try {
@@ -181,9 +239,11 @@ export async function sendEmail(params: {
         text: params.text,
         replyTo: params.replyTo,
         messageId: info.messageId,
+        inReplyToHeader: params.inReplyToHeader,
+        referencesHeader: params.referencesHeader,
       });
 
-      await appendToSentFolder(raw);
+      await appendToSentFolder(raw, account);
     } catch (error) {
       console.error("IMAP Sent copy failed:", error);
     }
@@ -192,7 +252,7 @@ export async function sendEmail(params: {
       id: info.messageId || null,
     };
   } catch (error) {
-    throw new Error(smtpErrorMessage(error));
+    throw new Error(smtpErrorMessage(error, providerLabel));
   }
 }
 
