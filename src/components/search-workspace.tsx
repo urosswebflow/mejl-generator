@@ -136,6 +136,26 @@ function formatOnlyDate(date: string) {
   });
 }
 
+function parseHistoryLeads(value: unknown): Lead[] {
+  if (Array.isArray(value)) {
+    return value.map(normalizeLead);
+  }
+
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value) as unknown;
+
+      if (Array.isArray(parsed)) {
+        return parsed.map(normalizeLead);
+      }
+    } catch {
+      return [];
+    }
+  }
+
+  return [];
+}
+
 function withTimeout<T>(promise: PromiseLike<T>, ms = 10000): Promise<T> {
   return Promise.race([
     Promise.resolve(promise),
@@ -383,10 +403,11 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
   const [sendModalEditing, setSendModalEditing] = useState(false);
   const [sendModalError, setSendModalError] = useState("");
 
-  const [view, setView] = useState<"results" | "history">("results");
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<SearchHistory[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
+  const leadsSectionRef = useRef<HTMLDivElement | null>(null);
 
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [selectedHistory, setSelectedHistory] = useState<SearchHistory | null>(
@@ -548,6 +569,14 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
   }, [isOutreach, selectedSenderEmailId]);
 
   useEffect(() => {
+    if (!isOutreach || !selectedSenderEmailId || !historyOpen) {
+      return;
+    }
+
+    void fetchHistoryList();
+  }, [isOutreach, selectedSenderEmailId, historyOpen]);
+
+  useEffect(() => {
     if (!activeTemplateId) {
       setActiveNameOnly(false);
       setActiveTemplateEmailSubject("");
@@ -671,7 +700,7 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
       setLeads([]);
       setHistory([]);
       setSharedNotifications([]);
-      setView("results");
+      setHistoryOpen(false);
       setActiveHistoryId(null);
       setSelectedSenderEmailId("");
       setLockedSenderEmailId(null);
@@ -1116,7 +1145,7 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
     if (!canSearch) return;
 
     setLoading(true);
-    setView("results");
+    setHistoryOpen(false);
     setSearchError("");
 
     const searchProfession = profession.trim();
@@ -1198,15 +1227,7 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
     }
   }
 
-  async function loadHistory() {
-    if (view === "history") {
-      setView("results");
-      return;
-    }
-
-    setHistoryLoading(true);
-    setView("history");
-
+  async function fetchHistoryList() {
     try {
       const { data: userData, error: userError } = await withTimeout(
         supabase.auth.getUser()
@@ -1243,6 +1264,20 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
       }
     } catch {
       setHistory([]);
+    }
+  }
+
+  async function loadHistory() {
+    if (historyOpen) {
+      setHistoryOpen(false);
+      return;
+    }
+
+    setHistoryLoading(true);
+    setHistoryOpen(true);
+
+    try {
+      await fetchHistoryList();
     } finally {
       setHistoryLoading(false);
     }
@@ -1332,25 +1367,52 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
     }
   }
 
-  function openHistoryItem(item: SearchHistory) {
-    const normalizedLeads = (item.leads || []).map(normalizeLead);
+  async function openHistoryItem(item: SearchHistory) {
+    setHistoryOpen(false);
+
+    let record = item;
+
+    try {
+      const { data, error } = await withTimeout(
+        supabase.from("search_history").select("*").eq("id", item.id).single()
+      );
+
+      if (!error && data) {
+        record = data as SearchHistory;
+      }
+    } catch (error) {
+      console.warn(
+        "Greška pri učitavanju pretrage iz istorije:",
+        requestErrorMessage(error)
+      );
+    }
+
+    const normalizedLeads = parseHistoryLeads(record.leads);
 
     setLeads(normalizedLeads);
-    setActiveHistoryId(item.id);
-    applySearchContextFromHistory(item);
-    applySearchSenderState(item.sender_email_id);
+    setActiveHistoryId(record.id);
+    applySearchContextFromHistory(record);
+    applySearchSenderState(record.sender_email_id);
+    setActiveProfession(record.profession);
+    setActiveCity(record.city);
     setFiltersOpen(true);
-    setView("results");
+    setSearchError("");
 
     if (isOutreach) {
-      void mergeOutreachEnrollments(item.id, normalizedLeads).then((merged) => {
-        setLeads(merged);
-      });
+      const merged = await mergeOutreachEnrollments(record.id, normalizedLeads);
+      setLeads(merged);
     }
+
+    requestAnimationFrame(() => {
+      leadsSectionRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    });
   }
 
   async function openSharedItem(item: SharedNotification) {
-    setLeads((item.leads || []).map(normalizeLead));
+    setLeads(parseHistoryLeads(item.leads));
     setActiveHistoryId(item.search_id);
     setActiveProfession(item.profession);
     setActiveCity(item.city);
@@ -1374,7 +1436,7 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
     setTemplateActionError("");
     applySearchSenderState(item.sender_email_id);
     setFiltersOpen(true);
-    setView("results");
+    setHistoryOpen(false);
     setBellOpen(false);
 
     if (!item.opened_at) {
@@ -1739,7 +1801,7 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
     setLockedSenderEmailId(nextSenderId);
     setLeads([]);
     setActiveHistoryId(null);
-    setView("results");
+    setHistoryOpen(false);
   }
 
   function handleSenderChange(nextSenderId: string) {
@@ -2601,14 +2663,18 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
 
             <button
               onClick={toggleHistory}
-              className="rounded-xl bg-zinc-800 px-6 py-3 font-semibold text-white transition hover:bg-zinc-700 sm:flex-1 lg:flex-none"
+              className={`rounded-xl px-6 py-3 font-semibold transition sm:flex-1 lg:flex-none ${
+                historyOpen
+                  ? "bg-white text-black hover:opacity-90"
+                  : "bg-zinc-800 text-white hover:bg-zinc-700"
+              }`}
             >
-              Istorija
+              {historyOpen ? "Zatvori istoriju" : "Istorija"}
             </button>
           </div>
         </div>
 
-        {view === "history" ? (
+        {historyOpen && (
           <div className="mt-8 rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
             <h2 className="mb-4 text-2xl font-bold">Istorija pretraga</h2>
 
@@ -2621,8 +2687,12 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                 {history.map((item) => (
                   <div
                     key={item.id}
-                    onClick={() => openHistoryItem(item)}
-                    className="flex cursor-pointer flex-col gap-3 rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-4 transition hover:bg-zinc-800 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5"
+                    onClick={() => void openHistoryItem(item)}
+                    className={`flex cursor-pointer flex-col gap-3 rounded-xl border px-4 py-4 transition sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5 ${
+                      activeHistoryId === item.id
+                        ? "border-white bg-zinc-800"
+                        : "border-zinc-800 bg-zinc-950 hover:bg-zinc-800"
+                    }`}
                   >
                     <div className="min-w-0 font-semibold">
                       {item.title}
@@ -2693,9 +2763,20 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
               </div>
             )}
           </div>
-        ) : (
-          <>
-            {leads.length > 0 && !isOutreach && (
+        )}
+
+        <div ref={leadsSectionRef} className="mt-8">
+          {activeHistoryId && leads.length > 0 && (
+            <div className="mb-4 rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-3 text-sm text-zinc-300">
+              Prikaz pretrage:{" "}
+              <span className="font-semibold text-white">
+                {history.find((item) => item.id === activeHistoryId)?.title ||
+                  `${activeProfession} · ${activeCity}`}
+              </span>
+            </div>
+          )}
+
+          {leads.length > 0 && !isOutreach && (
               <div className="mt-6 flex flex-col gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4 sm:flex-row sm:items-end sm:justify-between">
                 <label className="block min-w-0 flex-1">
                   <span className="mb-1 block text-sm text-zinc-400">
@@ -3047,8 +3128,7 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                 </tbody>
               </table>
             </div>
-          </>
-        )}
+        </div>
 
         {addAccountOpen && (
           <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 sm:items-center sm:p-6">
