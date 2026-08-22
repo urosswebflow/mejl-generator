@@ -3,10 +3,6 @@ import { getUserFromRequest } from "@/lib/api-auth";
 import { geocodeCity } from "@/lib/google-geocode";
 import { parseLeadLimit } from "@/lib/limits";
 import {
-  fetchPlaceWebsite,
-  passesWebsiteFilter,
-} from "@/lib/place-details";
-import {
   buildSearchQueries,
   createPlacesCollector,
   detectCategory,
@@ -20,48 +16,22 @@ import {
 import { buildGoogleMapsUrl } from "@/lib/google-maps-url";
 import {
   computeCollectionTarget,
+  computePlacesReturnLimit,
   parseSearchFilters,
   passesReviewFilter,
 } from "@/lib/search-filters";
 import { normalizeText } from "@/lib/text-normalize";
 
-export const maxDuration = 120;
+export const maxDuration = 60;
 export const dynamic = "force-dynamic";
 
-const WEBSITE_CHECK_CONCURRENCY = 8;
-
-async function mapWithConcurrency<T, R>(
-  items: T[],
-  concurrency: number,
-  mapper: (item: T) => Promise<R>
-) {
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-
-  async function worker() {
-    while (nextIndex < items.length) {
-      const currentIndex = nextIndex;
-      nextIndex += 1;
-      results[currentIndex] = await mapper(items[currentIndex]);
-    }
-  }
-
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, items.length) }, () => worker())
-  );
-
-  return results;
-}
-
-async function finalizeFilteredPlaces(
-  apiKey: string,
+function finalizeReviewFilteredPlaces(
   places: PlaceResult[],
   limit: number,
-  websiteFilter: "any" | "required" | "forbidden",
   reviewsMin: number | null,
   reviewsMax: number | null
 ) {
-  const reviewFiltered = places
+  return places
     .sort(
       (a, b) => (b.user_ratings_total || 0) - (a.user_ratings_total || 0)
     )
@@ -71,38 +41,7 @@ async function finalizeFilteredPlaces(
         reviewsMin,
         reviewsMax
       )
-    );
-
-  if (websiteFilter === "any") {
-    return reviewFiltered.slice(0, limit);
-  }
-
-  const websiteMultiplier = websiteFilter === "required" ? 10 : 4;
-  const scanPool = reviewFiltered.slice(
-    0,
-    Math.min(reviewFiltered.length, limit * websiteMultiplier)
-  );
-
-  const checked = await mapWithConcurrency(
-    scanPool,
-    WEBSITE_CHECK_CONCURRENCY,
-    async (place) => {
-      if (!place.place_id) {
-        return { place, passes: false };
-      }
-
-      const { hasWebsite } = await fetchPlaceWebsite(apiKey, place.place_id);
-
-      return {
-        place,
-        passes: passesWebsiteFilter(hasWebsite, websiteFilter),
-      };
-    }
-  );
-
-  return checked
-    .filter((entry) => entry.passes)
-    .map((entry) => entry.place)
+    )
     .slice(0, limit);
 }
 
@@ -195,6 +134,7 @@ export async function GET(request: NextRequest) {
   const nearbyKeyword = getNearbyKeyword(profession, category);
   const nearbyPlaceType = getNearbyPlaceType(category);
   const collectionTarget = computeCollectionTarget(limit, filters);
+  const returnLimit = computePlacesReturnLimit(limit, filters);
 
   const allPlacesMap = new Map<string, PlaceResult>();
   const collector = createPlacesCollector(
@@ -205,12 +145,22 @@ export async function GET(request: NextRequest) {
     cityBounds
   );
 
-  await runTextSearchQueries(apiKey, queries, collector, collectionTarget);
+  if (nearbyPlaceType) {
+    await runGridNearbySearch(
+      apiKey,
+      cityBounds,
+      nearbyKeyword,
+      collector,
+      collectionTarget,
+      nearbyPlaceType
+    );
+  }
 
-  let gridUsed = false;
+  if (collector.filteredCount() < collectionTarget) {
+    await runTextSearchQueries(apiKey, queries, collector, collectionTarget);
+  }
 
-  if (collector.filteredCount() < collectionTarget || nearbyPlaceType) {
-    gridUsed = true;
+  if (collector.filteredCount() < collectionTarget) {
     await runGridNearbySearch(
       apiKey,
       cityBounds,
@@ -230,11 +180,9 @@ export async function GET(request: NextRequest) {
     cityBounds
   );
 
-  const filteredPlaces = await finalizeFilteredPlaces(
-    apiKey,
+  const filteredPlaces = finalizeReviewFilteredPlaces(
     baseFiltered,
-    limit,
-    filters.websiteFilter,
+    returnLimit,
     filters.reviewsMin,
     filters.reviewsMax
   );
@@ -252,7 +200,8 @@ export async function GET(request: NextRequest) {
       filteredCount: baseFiltered.length,
       returnedCount: leads.length,
       collectionTarget,
-      gridUsed,
+      returnLimit,
+      websiteFilterDeferred: filters.websiteFilter !== "any",
       nearbyPlaceType,
       extractEmail: filters.extractEmail,
     },

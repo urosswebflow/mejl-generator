@@ -55,21 +55,25 @@ export function passesReviewFilter(
   return true;
 }
 
-/** Koliko kandidata sakupiti pre filtera za sajt/recenzije (inace ostane malo rezultata). */
+/** Koliko kandidata vratiti iz /api/places pre filtera za sajt (sajt ide u /api/filter-places). */
+export function computePlacesReturnLimit(limit: number, filters: SearchFilters) {
+  if (filters.websiteFilter === "any") {
+    return limit;
+  }
+
+  return Math.min(limit * 4, 400);
+}
+
+/** Koliko mesta sakupiti pre review filtera. */
 export function computeCollectionTarget(limit: number, filters: SearchFilters) {
+  const returnLimit = computePlacesReturnLimit(limit, filters);
   let multiplier = 2;
 
   if (filters.reviewsMin !== null || filters.reviewsMax !== null) {
-    multiplier += 5;
-  }
-
-  if (filters.websiteFilter === "required") {
-    multiplier += 8;
-  } else if (filters.websiteFilter === "forbidden") {
     multiplier += 2;
   }
 
-  return Math.min(Math.max(limit * multiplier, limit + 40), 1000);
+  return Math.min(Math.max(returnLimit * multiplier, returnLimit + 30), 450);
 }
 
 export function parseSearchFilters(searchParams: {

@@ -1243,8 +1243,42 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
             rawCount?: number;
             filteredCount?: number;
             returnedCount?: number;
+            websiteFilterDeferred?: boolean;
           }
         | undefined;
+
+      if (websiteFilter !== "any" && foundLeads.length > 0) {
+        try {
+          const filterResponse = await authFetch("/api/filter-places", {
+            method: "POST",
+            body: JSON.stringify({
+              leads: foundLeads,
+              websiteFilter,
+              limit: Number.parseInt(limit.trim(), 10),
+            }),
+          });
+          const filterData = await filterResponse.json();
+
+          if (!filterResponse.ok) {
+            throw new Error(
+              filterData.error || "Filter po sajtu nije uspeo."
+            );
+          }
+
+          foundLeads = (filterData.leads || []).map(normalizeLead);
+        } catch (error) {
+          console.error(
+            "Greška pri filteru po sajtu:",
+            requestErrorMessage(error)
+          );
+          setSearchError(
+            "Firme su pronađene, ali provera sajta nije uspela. Pokušajte ponovo."
+          );
+          setLeads([]);
+          setActiveHistoryId(null);
+          return;
+        }
+      }
 
       if (foundLeads.length === 0) {
         const rawCount = stats?.rawCount ?? 0;
@@ -1260,7 +1294,9 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
           );
         } else {
           setSearchError(
-            "Firme su pronađene, ali nijedna ne odgovara filterima (recenzije / sajt)."
+            stats?.websiteFilterDeferred
+              ? "Firme su pronađene, ali nijedna nema sajt koji odgovara filteru (ili ne odgovara filteru recenzija)."
+              : "Firme su pronađene, ali nijedna ne odgovara filterima (recenzije / sajt)."
           );
         }
 

@@ -16,8 +16,12 @@ import { normalizeText } from "@/lib/text-normalize";
 
 /** Google Text/Nearby Search dozvoljava do 3 stranice po upitu. */
 export const MAX_PAGES_PER_QUERY = 3;
+export const MAX_GRID_PAGES_PER_QUERY = 2;
+export const MAX_SEARCH_QUERIES = 32;
+export const MAX_DISTRICTS = 8;
+export const MAX_DISTRICT_PHRASES = 2;
 
-const PAGE_TOKEN_DELAY_MS = 2500;
+const PAGE_TOKEN_DELAY_MS = 2000;
 
 export type PlaceResult = {
   place_id?: string;
@@ -212,16 +216,16 @@ export function buildSearchQueries(profession: string, city: string) {
   }
 
   const districts = getDistrictsForCity(trimmedCity);
-  const uniqueCore = [...new Set(corePhrases)].slice(0, 8);
+  const uniqueCore = [...new Set(corePhrases)].slice(0, MAX_DISTRICT_PHRASES + 1);
 
-  for (const district of districts) {
-    for (const phrase of uniqueCore) {
+  for (const district of districts.slice(0, MAX_DISTRICTS)) {
+    for (const phrase of uniqueCore.slice(0, MAX_DISTRICT_PHRASES)) {
       queryPhrases.add(`${phrase} ${district} ${trimmedCity}`);
       queryPhrases.add(`${phrase} ${district}`);
     }
   }
 
-  return [...queryPhrases];
+  return [...queryPhrases].slice(0, MAX_SEARCH_QUERIES);
 }
 
 async function fetchGooglePlacesPage(
@@ -275,7 +279,10 @@ type PaginatedFetcher = (
   pageToken?: string
 ) => Promise<{ status?: string; results?: PlaceResult[]; next_page_token?: string }>;
 
-async function collectPaginatedResults(fetchPage: PaginatedFetcher) {
+async function collectPaginatedResults(
+  fetchPage: PaginatedFetcher,
+  maxPages = MAX_PAGES_PER_QUERY
+) {
   const results: PlaceResult[] = [];
   let nextPageToken: string | undefined;
   let pageIndex = 0;
@@ -298,7 +305,7 @@ async function collectPaginatedResults(fetchPage: PaginatedFetcher) {
 
     results.push(...pageResults);
 
-    if (!data.next_page_token || pageIndex + 1 >= MAX_PAGES_PER_QUERY) {
+    if (!data.next_page_token || pageIndex + 1 >= maxPages) {
       break;
     }
 
@@ -376,7 +383,8 @@ export async function runGridNearbySearch(
     }
 
     const results = await collectPaginatedResults((pageToken) =>
-      fetchNearbyPlacesPage(apiKey, cell, keyword, placeType, pageToken)
+      fetchNearbyPlacesPage(apiKey, cell, keyword, placeType, pageToken),
+      MAX_GRID_PAGES_PER_QUERY
     );
     collector.addResults(results);
   }
