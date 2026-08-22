@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getUserFromRequest } from "@/lib/api-auth";
-import { extractFromWebsite } from "@/lib/extract-from-website";
 import { geocodeCity } from "@/lib/google-geocode";
 import { parseLeadLimit } from "@/lib/limits";
 import {
@@ -23,6 +22,9 @@ import {
   passesReviewFilter,
 } from "@/lib/search-filters";
 import { normalizeText } from "@/lib/text-normalize";
+
+export const maxDuration = 60;
+export const dynamic = "force-dynamic";
 
 async function finalizeFilteredPlaces(
   apiKey: string,
@@ -70,27 +72,13 @@ async function finalizeFilteredPlaces(
 }
 
 async function buildLeads(
-  apiKey: string,
   filteredPlaces: PlaceResult[],
-  city: string,
-  extractEmail: boolean
+  city: string
 ) {
   const leads = [];
 
   for (const place of filteredPlaces) {
     const address = place.formatted_address || city;
-    let email = "";
-    let owner = "";
-
-    if (extractEmail && place.place_id) {
-      const { websiteUrl } = await fetchPlaceWebsite(apiKey, place.place_id);
-
-      if (websiteUrl) {
-        const extracted = await extractFromWebsite(websiteUrl);
-        email = extracted.email || "";
-        owner = extracted.owner || "";
-      }
-    }
 
     leads.push({
       placeId: place.place_id || "",
@@ -103,8 +91,8 @@ async function buildLeads(
         lat: place.geometry?.location?.lat,
         lng: place.geometry?.location?.lng,
       }),
-      email,
-      owner,
+      email: "",
+      owner: "",
       reviews: place.user_ratings_total || 0,
       rating: place.rating || null,
     });
@@ -213,12 +201,7 @@ export async function GET(request: NextRequest) {
     filters.reviewsMax
   );
 
-  const leads = await buildLeads(
-    apiKey,
-    filteredPlaces,
-    city,
-    filters.extractEmail
-  );
+  const leads = await buildLeads(filteredPlaces, city);
 
   return NextResponse.json({
     leads,
@@ -231,6 +214,7 @@ export async function GET(request: NextRequest) {
       filteredCount: baseFiltered.length,
       returnedCount: leads.length,
       gridUsed,
+      extractEmail: filters.extractEmail,
     },
   });
 }

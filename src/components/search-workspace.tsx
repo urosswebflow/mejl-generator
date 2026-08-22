@@ -915,18 +915,27 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
             mode,
             outreach_enabled: false,
           })
-          .select("id")
-          .single()
+          .select("*")
+          .single(),
+        30000
       );
 
       if (error) {
         console.error("Greška pri čuvanju istorije:", error.message);
+        setSearchError(
+          `Pretraga je uspela, ali čuvanje u istoriju nije uspelo: ${error.message}`
+        );
         return null;
       }
 
-      return data.id as string;
+      const saved = data as SearchHistory;
+      setHistory((prev) => [saved, ...prev.filter((item) => item.id !== saved.id)]);
+      return saved.id;
     } catch (error) {
       console.error("Greška pri čuvanju istorije:", requestErrorMessage(error));
+      setSearchError(
+        "Pretraga je uspela, ali čuvanje u istoriju nije uspelo. Pokušajte ponovo."
+      );
       return null;
     }
   }
@@ -1199,6 +1208,8 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
       senderEmails
     );
 
+    openingHistoryRef.current = true;
+
     try {
       const params = new URLSearchParams({
         profession: searchProfession,
@@ -1216,10 +1227,6 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
         params.set("reviewsMax", reviewsMax.trim());
       }
 
-      if (extractEmail) {
-        params.set("extractEmail", "true");
-      }
-
       const response = await authFetch(`/api/places?${params.toString()}`);
       const data = await response.json();
 
@@ -1230,12 +1237,69 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
         return;
       }
 
-      const foundLeads = (data.leads || []).map(normalizeLead);
+      let foundLeads = (data.leads || []).map(normalizeLead);
+      const stats = data.stats as
+        | {
+            rawCount?: number;
+            filteredCount?: number;
+            returnedCount?: number;
+          }
+        | undefined;
+
+      if (foundLeads.length === 0) {
+        const rawCount = stats?.rawCount ?? 0;
+        const filteredCount = stats?.filteredCount ?? 0;
+
+        if (rawCount === 0) {
+          setSearchError(
+            "Nema pronađenih firmi za zadatu delatnost i lokaciju."
+          );
+        } else if (filteredCount === 0) {
+          setSearchError(
+            "Firme su pronađene, ali nijedna ne odgovara filterima lokacije/delatnosti."
+          );
+        } else {
+          setSearchError(
+            "Firme su pronađene, ali nijedna ne odgovara filterima (recenzije / sajt)."
+          );
+        }
+
+        setLeads([]);
+        setActiveHistoryId(null);
+        return;
+      }
 
       setLeads(foundLeads);
       setActiveProfession(searchProfession);
       setActiveCity(searchCity);
       setActiveProposalExampleText(proposalExampleText);
+
+      if (extractEmail) {
+        try {
+          const enrichResponse = await authFetch("/api/extract-leads", {
+            method: "POST",
+            body: JSON.stringify({ leads: foundLeads }),
+          });
+          const enrichData = await enrichResponse.json();
+
+          if (!enrichResponse.ok) {
+            throw new Error(
+              enrichData.error || "Ekstrakcija emaila sa sajtova nije uspela."
+            );
+          }
+
+          foundLeads = (enrichData.leads || []).map(normalizeLead);
+          setLeads(foundLeads);
+        } catch (error) {
+          console.error(
+            "Greška pri ekstrakciji sa sajtova:",
+            requestErrorMessage(error)
+          );
+          setSearchError(
+            "Firme su pronađene, ali ekstrakcija emaila i vlasnika sa sajtova nije uspela. Leadovi su sačuvani bez emaila."
+          );
+        }
+      }
 
       const newHistoryId = await saveSearchHistory(foundLeads, {
         ...searchContext,
@@ -1254,6 +1318,7 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
       setActiveHistoryId(null);
       console.error("Greška pri pretrazi:", message);
     } finally {
+      openingHistoryRef.current = false;
       setLoading(false);
     }
   }
