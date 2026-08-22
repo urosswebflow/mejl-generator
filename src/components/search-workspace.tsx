@@ -156,6 +156,33 @@ function parseHistoryLeads(value: unknown): Lead[] {
   return [];
 }
 
+function resolveHistoryLeads(
+  record: SearchHistory,
+  fallbackItem: SearchHistory,
+  currentLeads: Lead[],
+  activeId: string | null
+) {
+  const fromRecord = parseHistoryLeads(record.leads);
+  if (fromRecord.length > 0) {
+    return fromRecord;
+  }
+
+  const fromFallback = parseHistoryLeads(fallbackItem.leads);
+  if (fromFallback.length > 0) {
+    return fromFallback;
+  }
+
+  if (
+    currentLeads.length > 0 &&
+    activeId &&
+    (record.id === activeId || fallbackItem.id === activeId)
+  ) {
+    return currentLeads;
+  }
+
+  return [];
+}
+
 function withTimeout<T>(promise: PromiseLike<T>, ms = 10000): Promise<T> {
   return Promise.race([
     Promise.resolve(promise),
@@ -406,8 +433,12 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<SearchHistory[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyItemLoadingId, setHistoryItemLoadingId] = useState<string | null>(
+    null
+  );
   const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
   const leadsSectionRef = useRef<HTMLDivElement | null>(null);
+  const openingHistoryRef = useRef(false);
 
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [selectedHistory, setSelectedHistory] = useState<SearchHistory | null>(
@@ -1368,47 +1399,71 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
   }
 
   async function openHistoryItem(item: SearchHistory) {
-    setHistoryOpen(false);
+    if (historyItemLoadingId) {
+      return;
+    }
+
+    openingHistoryRef.current = true;
+    setHistoryItemLoadingId(item.id);
 
     let record = item;
 
     try {
-      const { data, error } = await withTimeout(
-        supabase.from("search_history").select("*").eq("id", item.id).single()
+      const cachedLeads = parseHistoryLeads(item.leads);
+
+      if (cachedLeads.length === 0) {
+        const { data, error } = await withTimeout(
+          supabase.from("search_history").select("*").eq("id", item.id).single()
+        );
+
+        if (!error && data) {
+          record = data as SearchHistory;
+        }
+      }
+
+      const normalizedLeads = resolveHistoryLeads(
+        record,
+        item,
+        leads,
+        activeHistoryId
       );
 
-      if (!error && data) {
-        record = data as SearchHistory;
+      setActiveHistoryId(record.id);
+      applySearchContextFromHistory(record);
+      setActiveProfession(record.profession);
+      setActiveCity(record.city);
+      setFiltersOpen(true);
+      setSearchError("");
+
+      applySearchSenderState(record.sender_email_id);
+      setLeads(normalizedLeads);
+
+      if (isOutreach && normalizedLeads.length > 0) {
+        const merged = await mergeOutreachEnrollments(
+          record.id,
+          normalizedLeads
+        );
+        setLeads(merged);
       }
+
+      setHistoryOpen(false);
+
+      requestAnimationFrame(() => {
+        leadsSectionRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        });
+      });
     } catch (error) {
-      console.warn(
-        "Greška pri učitavanju pretrage iz istorije:",
+      console.error(
+        "Greška pri otvaranju pretrage iz istorije:",
         requestErrorMessage(error)
       );
+      setSearchError("Greška pri učitavanju leadova iz istorije.");
+    } finally {
+      openingHistoryRef.current = false;
+      setHistoryItemLoadingId(null);
     }
-
-    const normalizedLeads = parseHistoryLeads(record.leads);
-
-    setLeads(normalizedLeads);
-    setActiveHistoryId(record.id);
-    applySearchContextFromHistory(record);
-    applySearchSenderState(record.sender_email_id);
-    setActiveProfession(record.profession);
-    setActiveCity(record.city);
-    setFiltersOpen(true);
-    setSearchError("");
-
-    if (isOutreach) {
-      const merged = await mergeOutreachEnrollments(record.id, normalizedLeads);
-      setLeads(merged);
-    }
-
-    requestAnimationFrame(() => {
-      leadsSectionRef.current?.scrollIntoView({
-        behavior: "smooth",
-        block: "start",
-      });
-    });
   }
 
   async function openSharedItem(item: SharedNotification) {
@@ -1797,6 +1852,10 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
   }
 
   function handleOutreachAccountChange(nextSenderId: string) {
+    if (openingHistoryRef.current || nextSenderId === selectedSenderEmailId) {
+      return;
+    }
+
     setSelectedSenderEmailId(nextSenderId);
     setLockedSenderEmailId(nextSenderId);
     setLeads([]);
@@ -2674,105 +2733,22 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
           </div>
         </div>
 
-        {historyOpen && (
-          <div className="mt-8 rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
-            <h2 className="mb-4 text-2xl font-bold">Istorija pretraga</h2>
-
-            {historyLoading ? (
-              <p className="text-zinc-400">Učitavanje istorije...</p>
-            ) : history.length === 0 ? (
-              <p className="text-zinc-400">Još nema sačuvanih pretraga.</p>
-            ) : (
-              <div className="space-y-3">
-                {history.map((item) => (
-                  <div
-                    key={item.id}
-                    onClick={() => void openHistoryItem(item)}
-                    className={`flex cursor-pointer flex-col gap-3 rounded-xl border px-4 py-4 transition sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5 ${
-                      activeHistoryId === item.id
-                        ? "border-white bg-zinc-800"
-                        : "border-zinc-800 bg-zinc-950 hover:bg-zinc-800"
-                    }`}
-                  >
-                    <div className="min-w-0 font-semibold">
-                      {item.title}
-                      <span className="mt-1 block text-xs font-normal text-zinc-500">
-                        {(item.leads || []).length} leadova
-                        {isOutreach
-                          ? ` · ${item.outreach_enabled ? "Outreach ON" : "Outreach OFF"}`
-                          : ""}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-3 sm:justify-end sm:gap-4">
-                      <div className="text-sm text-zinc-400">
-                        {formatOnlyDate(item.created_at)}
-                      </div>
-
-                      {isOutreach && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void toggleOutreachSearch(
-                              item,
-                              !item.outreach_enabled
-                            );
-                          }}
-                          disabled={toggleLoadingId === item.id}
-                          className={`rounded-lg px-3 py-2 text-xs font-semibold ${
-                            item.outreach_enabled
-                              ? "bg-green-700 text-white"
-                              : "bg-zinc-800 text-zinc-300"
-                          }`}
-                        >
-                          {toggleLoadingId === item.id
-                            ? "..."
-                            : item.outreach_enabled
-                              ? "ON"
-                              : "OFF"}
-                        </button>
-                      )}
-
-                      {!isOutreach && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openShareModal(item);
-                        }}
-                        className="flex items-center justify-center rounded-lg bg-zinc-800 px-3 py-2 transition hover:bg-zinc-700"
-                        title="Podeli"
-                      >
-                        <Share2 size={18} color="white" />
-                      </button>
-                      )}
-
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          askDeleteHistory(item);
-                        }}
-                        className="rounded-lg bg-red-950 px-3 py-2 text-red-300 transition hover:bg-red-900"
-                        title="Obriši"
-                      >
-                        🗑
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        <div ref={leadsSectionRef} className="mt-8">
-          {activeHistoryId && leads.length > 0 && (
+        <div className="mt-8 flex flex-col-reverse gap-8">
+          <div
+            ref={leadsSectionRef}
+            className="scroll-mt-24"
+            id="leads-section"
+          >
+          {activeHistoryId && (
             <div className="mb-4 rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-3 text-sm text-zinc-300">
               Prikaz pretrage:{" "}
               <span className="font-semibold text-white">
                 {history.find((item) => item.id === activeHistoryId)?.title ||
                   `${activeProfession} · ${activeCity}`}
               </span>
+              {leads.length > 0 && (
+                <span className="ml-2 text-zinc-500">· {leads.length} leadova</span>
+              )}
             </div>
           )}
 
@@ -3128,6 +3104,111 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                 </tbody>
               </table>
             </div>
+          </div>
+
+          {historyOpen && (
+            <div className="rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
+              <h2 className="mb-4 text-2xl font-bold">Istorija pretraga</h2>
+
+              {historyLoading ? (
+                <p className="text-zinc-400">Učitavanje istorije...</p>
+              ) : history.length === 0 ? (
+                <p className="text-zinc-400">Još nema sačuvanih pretraga.</p>
+              ) : (
+                <div className="space-y-3">
+                  {history.map((item) => {
+                    const itemLeadCount = parseHistoryLeads(item.leads).length;
+                    const isOpening = historyItemLoadingId === item.id;
+
+                    return (
+                      <div
+                        key={item.id}
+                        className={`flex flex-col gap-3 rounded-xl border px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5 ${
+                          activeHistoryId === item.id
+                            ? "border-white bg-zinc-800"
+                            : "border-zinc-800 bg-zinc-950"
+                        }`}
+                      >
+                        <div className="min-w-0 font-semibold">
+                          {item.title}
+                          <span className="mt-1 block text-xs font-normal text-zinc-500">
+                            {itemLeadCount} leadova
+                            {isOutreach
+                              ? ` · ${item.outreach_enabled ? "Outreach ON" : "Outreach OFF"}`
+                              : ""}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-3 sm:justify-end sm:gap-4">
+                          <div className="text-sm text-zinc-400">
+                            {formatOnlyDate(item.created_at)}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => void openHistoryItem(item)}
+                            disabled={Boolean(historyItemLoadingId)}
+                            className="rounded-lg bg-white px-4 py-2 text-xs font-semibold text-black transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {isOpening ? "Učitavam..." : "Otvori"}
+                          </button>
+
+                          {isOutreach && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void toggleOutreachSearch(
+                                  item,
+                                  !item.outreach_enabled
+                                );
+                              }}
+                              disabled={toggleLoadingId === item.id}
+                              className={`rounded-lg px-3 py-2 text-xs font-semibold ${
+                                item.outreach_enabled
+                                  ? "bg-green-700 text-white"
+                                  : "bg-zinc-800 text-zinc-300"
+                              }`}
+                            >
+                              {toggleLoadingId === item.id
+                                ? "..."
+                                : item.outreach_enabled
+                                  ? "ON"
+                                  : "OFF"}
+                            </button>
+                          )}
+
+                          {!isOutreach && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openShareModal(item);
+                              }}
+                              className="flex items-center justify-center rounded-lg bg-zinc-800 px-3 py-2 transition hover:bg-zinc-700"
+                              title="Podeli"
+                            >
+                              <Share2 size={18} color="white" />
+                            </button>
+                          )}
+
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              askDeleteHistory(item);
+                            }}
+                            className="rounded-lg bg-red-950 px-3 py-2 text-red-300 transition hover:bg-red-900"
+                            title="Obriši"
+                          >
+                            🗑
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {addAccountOpen && (
