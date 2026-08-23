@@ -15,13 +15,16 @@ import {
 import { normalizeText } from "@/lib/text-normalize";
 
 /** Google Text/Nearby Search dozvoljava do 3 stranice po upitu. */
-export const MAX_PAGES_PER_QUERY = 3;
-export const MAX_GRID_PAGES_PER_QUERY = 2;
+export const MAX_PAGES_PER_QUERY = 2;
+export const MAX_GRID_PAGES_PER_QUERY = 1;
 export const MAX_SEARCH_QUERIES = 32;
+export const MAX_TYPED_SEARCH_QUERIES = 8;
 export const MAX_DISTRICTS = 8;
 export const MAX_DISTRICT_PHRASES = 2;
+export const GRID_SEARCH_CONCURRENCY = 8;
+export const TEXT_SEARCH_CONCURRENCY = 4;
 
-const PAGE_TOKEN_DELAY_MS = 2000;
+const PAGE_TOKEN_DELAY_MS = 1500;
 
 export type PlaceResult = {
   place_id?: string;
@@ -348,22 +351,56 @@ export function createPlacesCollector(
   };
 }
 
+async function runConcurrentTasks<T>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>,
+  shouldStop?: () => boolean
+) {
+  let nextIndex = 0;
+
+  async function runWorker() {
+    while (nextIndex < items.length) {
+      if (shouldStop?.()) {
+        return;
+      }
+
+      const currentIndex = nextIndex;
+      nextIndex += 1;
+      await worker(items[currentIndex]);
+    }
+  }
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, items.length) }, () => runWorker())
+  );
+}
+
 export async function runTextSearchQueries(
   apiKey: string,
   queries: string[],
   collector: PlacesCollector,
-  targetCount: number
+  targetCount: number,
+  maxQueries = MAX_SEARCH_QUERIES
 ) {
-  for (const query of queries) {
-    if (collector.filteredCount() >= targetCount) {
-      break;
-    }
+  const selectedQueries = queries.slice(0, maxQueries);
 
-    const results = await collectPaginatedResults((pageToken) =>
-      fetchGooglePlacesPage(apiKey, query, pageToken)
-    );
-    collector.addResults(results);
-  }
+  await runConcurrentTasks(
+    selectedQueries,
+    TEXT_SEARCH_CONCURRENCY,
+    async (query) => {
+      if (collector.filteredCount() >= targetCount) {
+        return;
+      }
+
+      const results = await collectPaginatedResults(
+        (pageToken) => fetchGooglePlacesPage(apiKey, query, pageToken),
+        1
+      );
+      collector.addResults(results);
+    },
+    () => collector.filteredCount() >= targetCount
+  );
 }
 
 export async function runGridNearbySearch(
@@ -374,20 +411,26 @@ export async function runGridNearbySearch(
   targetCount: number,
   placeType?: string | null
 ) {
-  const gridSize = gridSizeForLimit(targetCount);
+  const gridSize = gridSizeForLimit(targetCount, Boolean(placeType));
   const cells = buildSearchGrid(bounds.viewport, gridSize);
 
-  for (const cell of cells) {
-    if (collector.filteredCount() >= targetCount) {
-      break;
-    }
+  await runConcurrentTasks(
+    cells,
+    GRID_SEARCH_CONCURRENCY,
+    async (cell) => {
+      if (collector.filteredCount() >= targetCount) {
+        return;
+      }
 
-    const results = await collectPaginatedResults((pageToken) =>
-      fetchNearbyPlacesPage(apiKey, cell, keyword, placeType, pageToken),
-      MAX_GRID_PAGES_PER_QUERY
-    );
-    collector.addResults(results);
-  }
+      const results = await collectPaginatedResults(
+        (pageToken) =>
+          fetchNearbyPlacesPage(apiKey, cell, keyword, placeType, pageToken),
+        MAX_GRID_PAGES_PER_QUERY
+      );
+      collector.addResults(results);
+    },
+    () => collector.filteredCount() >= targetCount
+  );
 }
 
 export { detectCategory, getNearbyKeyword, getNearbyPlaceType };

@@ -64,16 +64,29 @@ export function computePlacesReturnLimit(limit: number, filters: SearchFilters) 
   return Math.min(limit * 4, 400);
 }
 
+function reviewFilterIsWide(filters: SearchFilters) {
+  if (filters.reviewsMin === null || filters.reviewsMax === null) {
+    return false;
+  }
+
+  return filters.reviewsMax - filters.reviewsMin >= 80;
+}
+
 /** Koliko mesta sakupiti pre review filtera. */
 export function computeCollectionTarget(limit: number, filters: SearchFilters) {
   const returnLimit = computePlacesReturnLimit(limit, filters);
-  let multiplier = 2;
 
-  if (filters.reviewsMin !== null || filters.reviewsMax !== null) {
-    multiplier += 2;
+  if (reviewFilterIsWide(filters)) {
+    return Math.min(returnLimit + 40, 260);
   }
 
-  return Math.min(Math.max(returnLimit * multiplier, returnLimit + 30), 450);
+  let multiplier = 1.5;
+
+  if (filters.reviewsMin !== null || filters.reviewsMax !== null) {
+    multiplier = 2;
+  }
+
+  return Math.min(Math.max(Math.ceil(returnLimit * multiplier), returnLimit + 20), 260);
 }
 
 export function parseSearchFilters(searchParams: {

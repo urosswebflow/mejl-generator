@@ -11,6 +11,7 @@ import {
   getNearbyPlaceType,
   runGridNearbySearch,
   runTextSearchQueries,
+  MAX_TYPED_SEARCH_QUERIES,
   type PlaceResult,
 } from "@/lib/places-search";
 import { buildGoogleMapsUrl } from "@/lib/google-maps-url";
@@ -22,7 +23,7 @@ import {
 } from "@/lib/search-filters";
 import { normalizeText } from "@/lib/text-normalize";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
 function finalizeReviewFilteredPlaces(
@@ -135,6 +136,7 @@ export async function GET(request: NextRequest) {
   const nearbyPlaceType = getNearbyPlaceType(category);
   const collectionTarget = computeCollectionTarget(limit, filters);
   const returnLimit = computePlacesReturnLimit(limit, filters);
+  const gatherTarget = Math.max(collectionTarget, returnLimit);
 
   const allPlacesMap = new Map<string, PlaceResult>();
   const collector = createPlacesCollector(
@@ -151,23 +153,18 @@ export async function GET(request: NextRequest) {
       cityBounds,
       nearbyKeyword,
       collector,
-      collectionTarget,
+      gatherTarget,
       nearbyPlaceType
     );
   }
 
-  if (collector.filteredCount() < collectionTarget) {
-    await runTextSearchQueries(apiKey, queries, collector, collectionTarget);
-  }
-
-  if (collector.filteredCount() < collectionTarget) {
-    await runGridNearbySearch(
+  if (collector.filteredCount() < returnLimit) {
+    await runTextSearchQueries(
       apiKey,
-      cityBounds,
-      nearbyKeyword,
+      queries,
       collector,
-      collectionTarget,
-      nearbyPlaceType
+      gatherTarget,
+      nearbyPlaceType ? MAX_TYPED_SEARCH_QUERIES : undefined
     );
   }
 
@@ -200,6 +197,7 @@ export async function GET(request: NextRequest) {
       filteredCount: baseFiltered.length,
       returnedCount: leads.length,
       collectionTarget,
+      gatherTarget,
       returnLimit,
       websiteFilterDeferred: filters.websiteFilter !== "any",
       nearbyPlaceType,

@@ -91,9 +91,15 @@ export function buildSearchGrid(
   return cells;
 }
 
-export function gridSizeForLimit(limit: number): number {
-  if (limit >= 150) return 6;
-  if (limit >= 100) return 5;
-  if (limit >= 50) return 4;
+export function gridSizeForLimit(limit: number, hasPlaceType = false): number {
+  if (hasPlaceType) {
+    if (limit >= 100) return 4;
+    if (limit >= 50) return 3;
+    return 3;
+  }
+
+  if (limit >= 150) return 5;
+  if (limit >= 100) return 4;
+  if (limit >= 50) return 3;
   return 3;
 }
