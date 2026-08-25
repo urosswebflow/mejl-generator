@@ -1,3 +1,4 @@
+import { getOwnerFirstName } from "@/lib/generate-proposal";
 import {
   resolveGoogleMapsUrl,
   resolvePlaceId,
@@ -25,30 +26,51 @@ export type Lead = {
   rating?: number | null;
   sentEmails?: SentEmails;
   outreachSequence?: OutreachSequenceStatus;
+  uploaded?: boolean;
 };
 
+export function isUploadedLead(lead: Lead) {
+  return lead.uploaded === true;
+}
+
 export function leadKey(lead: Lead, index: number) {
+  if (isUploadedLead(lead)) {
+    const email = lead.email.trim().toLowerCase();
+    if (email) {
+      return `upload:${email}`;
+    }
+
+    return `upload:${(lead.name || "").trim().toLowerCase()}:${index}`;
+  }
+
   return lead.placeId || lead.googleMapsUrl || `${lead.name}-${index}`;
 }
 
 export function normalizeLead(lead: Lead): Lead {
-  const placeId = resolvePlaceId(lead.placeId, lead.googleMapsUrl);
-  const googleMapsUrl = resolveGoogleMapsUrl(
-    lead.googleMapsUrl,
-    placeId,
-    lead.name,
-    lead.address
-  );
+  const uploaded = isUploadedLead(lead);
+  const placeId = uploaded
+    ? ""
+    : resolvePlaceId(lead.placeId, lead.googleMapsUrl);
+  const googleMapsUrl = uploaded
+    ? ""
+    : resolveGoogleMapsUrl(
+        lead.googleMapsUrl,
+        placeId,
+        lead.name,
+        lead.address
+      );
   const originalName = (lead.originalName || lead.name || "").trim();
 
   return {
     ...lead,
+    uploaded,
     placeId,
     googleMapsUrl,
     originalName: originalName || lead.name || "",
     name: lead.name || "",
     owner: lead.owner || "",
     email: lead.email || "",
+    address: uploaded ? "" : lead.address || "",
     sentEmails: {
       first: lead.sentEmails?.first || null,
       second: lead.sentEmails?.second || null,
@@ -67,4 +89,12 @@ export function normalizeLead(lead: Lead): Lead {
 
 export function isValidRecipientEmail(email: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
+export function hasValidOwnerName(owner: string) {
+  return Boolean(getOwnerFirstName(owner));
+}
+
+export function isOutreachEligibleLead(lead: Pick<Lead, "email" | "owner">) {
+  return isValidRecipientEmail(lead.email) && hasValidOwnerName(lead.owner);
 }

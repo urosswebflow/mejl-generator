@@ -11,12 +11,19 @@ import {
   supabase,
 } from "@/lib/supabase";
 import { isValidLeadLimitInput } from "@/lib/limits";
-import { leadKey, normalizeLead, type Lead } from "@/lib/leads";
+import {
+  isOutreachEligibleLead,
+  isUploadedLead,
+  leadKey,
+  normalizeLead,
+  type Lead,
+} from "@/lib/leads";
 import {
   OUTREACH_DELAY_PRESETS,
   OUTREACH_TIMEZONES,
   type OutreachSettingsSnapshot,
 } from "@/lib/outreach-schedule";
+import { LEAD_UPLOAD_ACCEPT } from "@/lib/lead-upload-constants";
 import { PROPOSAL_UPLOAD_ACCEPT } from "@/lib/proposal-upload-constants";
 import {
   parseWebsiteFilter,
@@ -364,6 +371,9 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
   const [country, setCountry] = useState("Srbija");
   const [limit, setLimit] = useState("");
   const [searchError, setSearchError] = useState("");
+  const [uploadNotice, setUploadNotice] = useState("");
+  const [uploadLoading, setUploadLoading] = useState(false);
+  const leadUploadInputRef = useRef<HTMLInputElement | null>(null);
 
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [websiteFilter, setWebsiteFilter] = useState<WebsiteFilter>("any");
@@ -493,6 +503,8 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
     country.trim().length > 0 &&
     isValidLeadLimitInput(limit) &&
     (!isOutreach || Boolean(selectedSenderEmailId));
+  const isUploadedLeadView =
+    isOutreach && leads.length > 0 && leads.every(isUploadedLead);
 
   function revokeAvatarObjectUrl() {
     if (avatarObjectUrlRef.current) {
@@ -740,6 +752,7 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
       setCountry("Srbija");
       setLimit("");
       setSearchError("");
+      setUploadNotice("");
     }
   }
 
@@ -877,11 +890,12 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
       activeTemplateId: string | null;
       extractEmail: boolean;
       senderEmailId?: string | null;
+      title?: string;
     }
   ) {
     if (!user) return null;
 
-    const title = makeTitle(context.profession, context.city);
+    const title = context.title?.trim() || makeTitle(context.profession, context.city);
     const normalizedLeads = foundLeads.map(normalizeLead);
     const parsedReviewsMin = context.reviewsMin.trim()
       ? Number.parseInt(context.reviewsMin.trim(), 10)
@@ -1187,6 +1201,7 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
     setLoading(true);
     setHistoryOpen(false);
     setSearchError("");
+    setUploadNotice("");
 
     const searchProfession = profession.trim();
     const searchCity = city.trim();
@@ -1244,10 +1259,15 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
             filteredCount?: number;
             returnedCount?: number;
             websiteFilterDeferred?: boolean;
+            websiteFilterApplied?: boolean;
           }
         | undefined;
 
-      if (websiteFilter !== "any" && foundLeads.length > 0) {
+      if (
+        websiteFilter !== "any" &&
+        foundLeads.length > 0 &&
+        !stats?.websiteFilterApplied
+      ) {
         try {
           const filterResponse = await authFetch("/api/filter-places", {
             method: "POST",
@@ -1356,6 +1376,99 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
     } finally {
       openingHistoryRef.current = false;
       setLoading(false);
+    }
+  }
+
+  async function handleUploadLeads(file: File | undefined) {
+    if (!isOutreach || !selectedSenderEmailId || uploadLoading || loading) {
+      return;
+    }
+
+    if (!file) {
+      return;
+    }
+
+    setUploadLoading(true);
+    setHistoryOpen(false);
+    setSearchError("");
+    setUploadNotice("");
+    openingHistoryRef.current = true;
+
+    try {
+      const token = await getAccessToken();
+      const formData = new FormData();
+      formData.append("file", file);
+
+      const response = await fetch("/api/outreach/upload-leads", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+        body: formData,
+      });
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Upload leadova nije uspeo.");
+      }
+
+      const uploadedLeads = ((data.leads || []) as Lead[]).map(normalizeLead);
+
+      if (uploadedLeads.length === 0) {
+        throw new Error("Excel nema leadove za unos.");
+      }
+
+      const filename =
+        typeof data.filename === "string" && data.filename.trim()
+          ? data.filename.trim()
+          : file.name;
+      const skippedDuplicates =
+        typeof data.skippedDuplicates === "number" ? data.skippedDuplicates : 0;
+
+      setLeads(uploadedLeads);
+      setActiveProfession("Upload");
+      setActiveCity("");
+      setFiltersOpen(true);
+
+      const newHistoryId = await saveSearchHistory(uploadedLeads, {
+        profession: "Upload",
+        city: "",
+        title: filename,
+        websiteFilter,
+        reviewsMin,
+        reviewsMax,
+        proposalExampleText,
+        proposalExampleFilename,
+        activeTemplateId,
+        extractEmail,
+        senderEmailId: selectedSenderEmailId,
+      });
+      setActiveHistoryId(newHistoryId);
+      applySearchSenderState(selectedSenderEmailId);
+
+      const skippedText =
+        skippedDuplicates > 0
+          ? ` Preskočeno ${skippedDuplicates} duplikata.`
+          : "";
+      setUploadNotice(`Uvezeno ${uploadedLeads.length} leadova.${skippedText}`);
+
+      requestAnimationFrame(() => {
+        leadsSectionRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        });
+      });
+    } catch (error) {
+      const message = requestErrorMessage(error);
+      setSearchError(message);
+      console.error("Greška pri uploadu leadova:", message);
+    } finally {
+      openingHistoryRef.current = false;
+      setUploadLoading(false);
+
+      if (leadUploadInputRef.current) {
+        leadUploadInputRef.current.value = "";
+      }
     }
   }
 
@@ -1535,6 +1648,7 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
       setActiveCity(record.city);
       setFiltersOpen(true);
       setSearchError("");
+      setUploadNotice("");
 
       applySearchSenderState(record.sender_email_id);
       setLeads(normalizedLeads);
@@ -2808,12 +2922,16 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
             <p className="mt-4 text-sm text-red-400">{searchError}</p>
           )}
 
+          {uploadNotice && (
+            <p className="mt-4 text-sm text-zinc-300">{uploadNotice}</p>
+          )}
+
           <div className="mt-4 flex flex-col gap-3 sm:mt-5 sm:flex-row">
             <button
               onClick={generateLeads}
-              disabled={!canSearch || loading}
+              disabled={!canSearch || loading || uploadLoading}
               className={`rounded-xl px-6 py-3 font-semibold transition sm:flex-1 lg:flex-none ${
-                canSearch
+                canSearch && !uploadLoading
                   ? "bg-white text-black hover:opacity-90"
                   : "cursor-not-allowed bg-zinc-700 text-zinc-400"
               }`}
@@ -2823,6 +2941,7 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
 
             <button
               onClick={toggleHistory}
+              disabled={uploadLoading}
               className={`rounded-xl px-6 py-3 font-semibold transition sm:flex-1 lg:flex-none ${
                 historyOpen
                   ? "bg-white text-black hover:opacity-90"
@@ -2831,6 +2950,36 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
             >
               {historyOpen ? "Zatvori istoriju" : "Istorija"}
             </button>
+
+            {isOutreach && (
+              <>
+                <input
+                  ref={leadUploadInputRef}
+                  type="file"
+                  accept={LEAD_UPLOAD_ACCEPT}
+                  className="hidden"
+                  onChange={(e) => {
+                    void handleUploadLeads(e.target.files?.[0]);
+                  }}
+                />
+                <button
+                  onClick={() => leadUploadInputRef.current?.click()}
+                  disabled={!selectedSenderEmailId || loading || uploadLoading}
+                  title={
+                    selectedSenderEmailId
+                      ? "Upload Excel leadova"
+                      : "Izaberi Outreach nalog"
+                  }
+                  className={`rounded-xl px-6 py-3 font-semibold transition sm:flex-1 lg:flex-none ${
+                    selectedSenderEmailId && !loading && !uploadLoading
+                      ? "bg-zinc-800 text-white hover:bg-zinc-700"
+                      : "cursor-not-allowed bg-zinc-700 text-zinc-400"
+                  }`}
+                >
+                  {uploadLoading ? "Učitavanje..." : "Upload lead"}
+                </button>
+              </>
+            )}
           </div>
         </div>
 
@@ -2894,10 +3043,19 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                   Nema rezultata. Pokrenite pretragu.
                 </p>
               ) : (
-                leads.map((lead, index) => (
+                leads.map((lead, index) => {
+                  const uploaded = isUploadedLead(lead);
+                  const incomplete =
+                    uploaded && !isOutreachEligibleLead(lead);
+
+                  return (
                   <article
                     key={leadKey(lead, index)}
-                    className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4"
+                    className={`rounded-2xl border p-4 ${
+                      incomplete
+                        ? "border-red-700 bg-red-950/40"
+                        : "border-zinc-800 bg-zinc-900/60"
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 flex-1">
@@ -2916,10 +3074,12 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                             className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm font-semibold outline-none focus:border-zinc-500"
                           />
                         </label>
-                        <p className="mt-1 text-sm text-zinc-400">
-                          {lead.address}
-                        </p>
-                        {(lead.reviews ?? 0) > 0 && (
+                        {!uploaded && lead.address ? (
+                          <p className="mt-1 text-sm text-zinc-400">
+                            {lead.address}
+                          </p>
+                        ) : null}
+                        {!uploaded && (lead.reviews ?? 0) > 0 && (
                           <p className="mt-1 text-xs text-zinc-500">
                             {lead.reviews} recenzija
                             {lead.rating != null ? ` · ${lead.rating}` : ""}
@@ -2927,14 +3087,16 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                         )}
                       </div>
 
-                      <a
-                        href={lead.googleMapsUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="shrink-0 rounded-lg bg-zinc-800 px-3 py-2 text-xs text-blue-400"
-                      >
-                        Maps
-                      </a>
+                      {!uploaded && (
+                        <a
+                          href={lead.googleMapsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="shrink-0 rounded-lg bg-zinc-800 px-3 py-2 text-xs text-blue-400"
+                        >
+                          Maps
+                        </a>
+                      )}
                     </div>
 
                     <div className="mt-4 grid gap-3">
@@ -2948,7 +3110,11 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                             updateLead(index, "owner", e.target.value)
                           }
                           placeholder="Ime vlasnika"
-                          className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm outline-none focus:border-zinc-500"
+                          className={`w-full rounded-lg border bg-zinc-900 px-3 py-2 text-sm outline-none focus:border-zinc-500 ${
+                            incomplete
+                              ? "border-red-600"
+                              : "border-zinc-700"
+                          }`}
                         />
                       </div>
 
@@ -2963,26 +3129,38 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                           }
                           placeholder="Email"
                           type="email"
-                          className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm outline-none focus:border-zinc-500"
+                          className={`w-full rounded-lg border bg-zinc-900 px-3 py-2 text-sm outline-none focus:border-zinc-500 ${
+                            incomplete
+                              ? "border-red-600"
+                              : "border-zinc-700"
+                          }`}
                         />
+                        {incomplete ? (
+                          <p className="mt-1 text-xs text-red-400">
+                            Ispravi email ili ime vlasnika da bi lead ušao u
+                            sekvencu.
+                          </p>
+                        ) : null}
                       </div>
                     </div>
 
                     <div className="mt-4 flex flex-wrap items-center gap-3">
-                      <button
-                        onClick={() => openSendModal(lead, index)}
-                        disabled={!canSendToLead(lead)}
-                        title={
-                          !senderEmails.length
-                            ? "Dodaj sender mejl u settings"
-                            : !isValidRecipientEmail(lead.email)
-                              ? "Unesite ispravan email primaoca"
-                              : "Pošalji propozal"
-                        }
-                        className="rounded-lg bg-green-700 px-4 py-2 text-sm font-semibold transition hover:bg-green-600 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500"
-                      >
-                        SEND
-                      </button>
+                      {!uploaded && (
+                        <button
+                          onClick={() => openSendModal(lead, index)}
+                          disabled={!canSendToLead(lead)}
+                          title={
+                            !senderEmails.length
+                              ? "Dodaj sender mejl u settings"
+                              : !isValidRecipientEmail(lead.email)
+                                ? "Unesite ispravan email primaoca"
+                                : "Pošalji propozal"
+                          }
+                          className="rounded-lg bg-green-700 px-4 py-2 text-sm font-semibold transition hover:bg-green-600 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500"
+                        >
+                          SEND
+                        </button>
+                      )}
 
                       <div className="flex items-center gap-4 text-sm">
                         <span className="text-xs text-zinc-500">Mejlovi:</span>
@@ -3048,20 +3226,29 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                       </div>
                     </div>
                   </article>
-                ))
+                  );
+                })
               )}
             </div>
 
             <div className="mt-8 hidden overflow-x-auto rounded-2xl border border-zinc-800 lg:block">
-              <table className="w-full min-w-[980px] text-left">
+              <table
+                className={`w-full text-left ${
+                  isUploadedLeadView ? "min-w-[760px]" : "min-w-[980px]"
+                }`}
+              >
                 <thead className="bg-zinc-900">
                   <tr>
                     <th className="px-4 py-4 text-center">RB</th>
                     <th className="px-4 py-4">Firma</th>
                     <th className="px-4 py-4">Vlasnik</th>
                     <th className="px-4 py-4">Email</th>
-                    <th className="px-4 py-4 text-center">Google Maps</th>
-                    <th className="px-4 py-4 text-center">Send</th>
+                    {!isUploadedLeadView && (
+                      <>
+                        <th className="px-4 py-4 text-center">Google Maps</th>
+                        <th className="px-4 py-4 text-center">Send</th>
+                      </>
+                    )}
                     <th className="px-4 py-4 text-center" colSpan={isOutreach ? 4 : 3}>
                       poslati mejlovi
                     </th>
@@ -3069,10 +3256,19 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                 </thead>
 
                 <tbody>
-                  {leads.map((lead, index) => (
+                  {leads.map((lead, index) => {
+                    const uploaded = isUploadedLead(lead);
+                    const incomplete =
+                      uploaded && !isOutreachEligibleLead(lead);
+
+                    return (
                     <tr
                       key={leadKey(lead, index)}
-                      className="border-t border-zinc-800 transition hover:bg-zinc-900/50"
+                      className={`border-t transition ${
+                        incomplete
+                          ? "border-red-800 bg-red-950/35 hover:bg-red-950/50"
+                          : "border-zinc-800 hover:bg-zinc-900/50"
+                      }`}
                     >
                       <td className="px-4 py-4 text-center font-semibold text-zinc-400">
                         {index + 1}
@@ -3087,11 +3283,13 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                           className="w-full min-w-[160px] rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm font-medium outline-none focus:border-zinc-500"
                         />
 
-                        <div className="mt-1 text-sm text-zinc-400">
-                          {lead.address}
-                        </div>
+                        {!uploaded && lead.address ? (
+                          <div className="mt-1 text-sm text-zinc-400">
+                            {lead.address}
+                          </div>
+                        ) : null}
 
-                        {(lead.reviews ?? 0) > 0 && (
+                        {!uploaded && (lead.reviews ?? 0) > 0 && (
                           <div className="mt-1 text-xs text-zinc-500">
                             {lead.reviews} recenzija
                             {lead.rating != null ? ` · ${lead.rating}` : ""}
@@ -3106,7 +3304,9 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                             updateLead(index, "owner", e.target.value)
                           }
                           placeholder="Ime vlasnika"
-                          className="w-full min-w-[140px] rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm outline-none focus:border-zinc-500"
+                          className={`w-full min-w-[140px] rounded-lg border bg-zinc-900 px-3 py-2 text-sm outline-none focus:border-zinc-500 ${
+                            incomplete ? "border-red-600" : "border-zinc-700"
+                          }`}
                         />
                       </td>
 
@@ -3117,37 +3317,48 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                             updateLead(index, "email", e.target.value)
                           }
                           placeholder="Email"
-                          className="w-full min-w-[190px] rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm outline-none focus:border-zinc-500"
+                          className={`w-full min-w-[190px] rounded-lg border bg-zinc-900 px-3 py-2 text-sm outline-none focus:border-zinc-500 ${
+                            incomplete ? "border-red-600" : "border-zinc-700"
+                          }`}
                         />
+                        {incomplete ? (
+                          <div className="mt-1 text-xs text-red-400">
+                            Ispravi email ili ime vlasnika
+                          </div>
+                        ) : null}
                       </td>
 
-                      <td className="px-4 py-4 text-center">
-                        <a
-                          href={lead.googleMapsUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-blue-400 underline"
-                        >
-                          Otvori
-                        </a>
-                      </td>
+                      {!uploaded && (
+                        <>
+                          <td className="px-4 py-4 text-center">
+                            <a
+                              href={lead.googleMapsUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-blue-400 underline"
+                            >
+                              Otvori
+                            </a>
+                          </td>
 
-                      <td className="px-4 py-4 text-center">
-                        <button
-                          onClick={() => openSendModal(lead, index)}
-                          disabled={!canSendToLead(lead)}
-                          title={
-                            !senderEmails.length
-                              ? "Dodaj sender mejl u settings"
-                              : !isValidRecipientEmail(lead.email)
-                                ? "Unesite ispravan email primaoca"
-                                : "Pošalji propozal"
-                          }
-                          className="rounded-lg bg-green-700 px-4 py-2 font-semibold transition hover:bg-green-600 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500"
-                        >
-                          SEND
-                        </button>
-                      </td>
+                          <td className="px-4 py-4 text-center">
+                            <button
+                              onClick={() => openSendModal(lead, index)}
+                              disabled={!canSendToLead(lead)}
+                              title={
+                                !senderEmails.length
+                                  ? "Dodaj sender mejl u settings"
+                                  : !isValidRecipientEmail(lead.email)
+                                    ? "Unesite ispravan email primaoca"
+                                    : "Pošalji propozal"
+                              }
+                              className="rounded-lg bg-green-700 px-4 py-2 font-semibold transition hover:bg-green-600 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500"
+                            >
+                              SEND
+                            </button>
+                          </td>
+                        </>
+                      )}
 
                       {(isOutreach
                         ? (["email1", "email2", "email3", "email4"] as const)
@@ -3201,7 +3412,8 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                         </td>
                       ))}
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

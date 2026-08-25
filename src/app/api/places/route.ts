@@ -3,53 +3,21 @@ import { getUserFromRequest } from "@/lib/api-auth";
 import { geocodeCity } from "@/lib/google-geocode";
 import { parseLeadLimit } from "@/lib/limits";
 import {
-  buildSearchQueries,
   createPlacesCollector,
   detectCategory,
-  filterPlaces,
   getNearbyKeyword,
   getNearbyPlaceType,
   runGridNearbySearch,
-  runTextSearchQueries,
-  MAX_TYPED_SEARCH_QUERIES,
   type PlaceResult,
 } from "@/lib/places-search";
 import { buildGoogleMapsUrl } from "@/lib/google-maps-url";
-import {
-  computeCollectionTarget,
-  computePlacesReturnLimit,
-  parseSearchFilters,
-  passesReviewFilter,
-} from "@/lib/search-filters";
+import { parseSearchFilters } from "@/lib/search-filters";
 import { normalizeText } from "@/lib/text-normalize";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
-function finalizeReviewFilteredPlaces(
-  places: PlaceResult[],
-  limit: number,
-  reviewsMin: number | null,
-  reviewsMax: number | null
-) {
-  return places
-    .sort(
-      (a, b) => (b.user_ratings_total || 0) - (a.user_ratings_total || 0)
-    )
-    .filter((place) =>
-      passesReviewFilter(
-        place.user_ratings_total || 0,
-        reviewsMin,
-        reviewsMax
-      )
-    )
-    .slice(0, limit);
-}
-
-async function buildLeads(
-  filteredPlaces: PlaceResult[],
-  city: string
-) {
+async function buildLeads(filteredPlaces: PlaceResult[], city: string) {
   const leads = [];
 
   for (const place of filteredPlaces) {
@@ -131,77 +99,52 @@ export async function GET(request: NextRequest) {
   }
 
   const category = detectCategory(normalizeText(profession));
-  const queries = buildSearchQueries(profession, city);
   const nearbyKeyword = getNearbyKeyword(profession, category);
   const nearbyPlaceType = getNearbyPlaceType(category);
-  const collectionTarget = computeCollectionTarget(limit, filters);
-  const returnLimit = computePlacesReturnLimit(limit, filters);
-  const gatherTarget = Math.max(collectionTarget, returnLimit);
 
-  const allPlacesMap = new Map<string, PlaceResult>();
   const collector = createPlacesCollector(
-    allPlacesMap,
+    apiKey,
     city,
     profession,
     category,
-    cityBounds
+    cityBounds,
+    filters,
+    limit
   );
 
-  if (nearbyPlaceType) {
-    await runGridNearbySearch(
-      apiKey,
-      cityBounds,
-      nearbyKeyword,
-      collector,
-      gatherTarget,
-      nearbyPlaceType
-    );
-  }
-
-  if (collector.filteredCount() < returnLimit) {
-    await runTextSearchQueries(
-      apiKey,
-      queries,
-      collector,
-      gatherTarget,
-      nearbyPlaceType ? MAX_TYPED_SEARCH_QUERIES : undefined
-    );
-  }
-
-  const rawCount = allPlacesMap.size;
-  const baseFiltered = filterPlaces(
-    Array.from(allPlacesMap.values()),
-    city,
-    profession,
-    category,
-    cityBounds
+  const grid = await runGridNearbySearch(
+    apiKey,
+    cityBounds,
+    nearbyKeyword,
+    collector,
+    limit,
+    nearbyPlaceType
   );
 
-  const filteredPlaces = finalizeReviewFilteredPlaces(
-    baseFiltered,
-    returnLimit,
-    filters.reviewsMin,
-    filters.reviewsMax
-  );
-
+  const filteredPlaces = collector.acceptedPlaces();
   const leads = await buildLeads(filteredPlaces, city);
 
   return NextResponse.json({
     leads,
     count: leads.length,
     requested: limit,
-    queriesUsed: queries.length,
+    queriesUsed: grid.cells.length,
     filters,
     stats: {
-      rawCount,
-      filteredCount: baseFiltered.length,
+      rawCount: collector.seenCount(),
+      filteredCount: collector.contextCount(),
       returnedCount: leads.length,
-      collectionTarget,
-      gatherTarget,
-      returnLimit,
-      websiteFilterDeferred: filters.websiteFilter !== "any",
+      websiteFilterDeferred: false,
+      websiteFilterApplied: filters.websiteFilter !== "any",
       nearbyPlaceType,
       extractEmail: filters.extractEmail,
+      grid: {
+        cols: grid.cols,
+        rows: grid.rows,
+        cellCount: grid.cells.length,
+        widthKm: Number(grid.widthKm.toFixed(2)),
+        heightKm: Number(grid.heightKm.toFixed(2)),
+      },
     },
   });
 }

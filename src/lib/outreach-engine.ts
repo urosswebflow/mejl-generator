@@ -10,7 +10,12 @@ import {
   detectTemplateLanguage,
   type PlaceholderValues,
 } from "@/lib/generate-proposal";
-import { isValidRecipientEmail, leadKey, normalizeLead, type Lead } from "@/lib/leads";
+import {
+  isOutreachEligibleLead,
+  leadKey,
+  normalizeLead,
+  type Lead,
+} from "@/lib/leads";
 import {
   attachOutboundIds,
   insertOutboundMessage,
@@ -109,13 +114,7 @@ type TemplateRow = {
 const LOCK_STALE_MS = 10 * 60 * 1000;
 const MAX_SENDS_PER_ACCOUNT = 8;
 
-export function hasValidOwnerName(owner: string) {
-  return Boolean(getOwnerFirstName(owner));
-}
-
-export function isOutreachEligibleLead(lead: Lead) {
-  return isValidRecipientEmail(lead.email) && hasValidOwnerName(lead.owner);
-}
+export { hasValidOwnerName, isOutreachEligibleLead } from "@/lib/leads";
 
 export function accountToSmtpConfig(account: OutreachAccountRow): SmtpAccountConfig {
   if (!account.smtp_host || !account.smtp_user || !account.smtp_pass_encrypted) {
