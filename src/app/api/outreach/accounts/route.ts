@@ -169,8 +169,17 @@ export async function DELETE(request: NextRequest) {
     );
   }
 
-  const body = await request.json();
-  const id = typeof body.id === "string" ? body.id.trim() : "";
+  const idFromQuery = request.nextUrl.searchParams.get("id")?.trim() || "";
+  let id = idFromQuery;
+
+  if (!id) {
+    try {
+      const body = await request.json();
+      id = typeof body.id === "string" ? body.id.trim() : "";
+    } catch {
+      id = "";
+    }
+  }
 
   if (!id) {
     return NextResponse.json(

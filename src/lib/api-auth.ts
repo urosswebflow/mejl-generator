@@ -2,11 +2,56 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { User } from "@supabase/supabase-js";
 import { NextRequest } from "next/server";
 
+function bearerFromHeader(value: string | null) {
+  if (!value) {
+    return null;
+  }
+
+  const trimmed = value.trim();
+
+  if (!trimmed) {
+    return null;
+  }
+
+  return trimmed.toLowerCase().startsWith("bearer ")
+    ? trimmed.slice(7).trim()
+    : trimmed;
+}
+
 function getBearerToken(request: NextRequest) {
-  const authHeader = request.headers.get("authorization");
-  return authHeader?.startsWith("Bearer ")
-    ? authHeader.slice(7).trim()
-    : null;
+  const fromCustom =
+    bearerFromHeader(request.headers.get("x-supabase-authorization")) ||
+    bearerFromHeader(request.headers.get("x-authorization"));
+
+  if (fromCustom) {
+    return fromCustom;
+  }
+
+  const fromAuthorization = bearerFromHeader(
+    request.headers.get("authorization")
+  );
+
+  if (fromAuthorization) {
+    return fromAuthorization;
+  }
+
+  const scHeaders = request.headers.get("x-vercel-sc-headers");
+
+  if (!scHeaders) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(scHeaders) as Record<string, string>;
+    return (
+      bearerFromHeader(parsed["X-Supabase-Authorization"]) ||
+      bearerFromHeader(parsed["x-supabase-authorization"]) ||
+      bearerFromHeader(parsed.Authorization) ||
+      bearerFromHeader(parsed.authorization)
+    );
+  } catch {
+    return null;
+  }
 }
 
 function getSupabaseAdmin() {

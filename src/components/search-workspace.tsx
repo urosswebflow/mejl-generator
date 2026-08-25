@@ -30,6 +30,7 @@ import {
   type WebsiteFilter,
 } from "@/lib/search-filters";
 import { markNextSentEmail } from "@/lib/sent-emails";
+import { authFetch, authHeaders, getAccessToken } from "@/lib/client-auth";
 import type { User } from "@supabase/supabase-js";
 
 type WorkspaceMode = "manual" | "outreach";
@@ -245,29 +246,6 @@ const EMPTY_OUTREACH_SETTINGS: OutreachSettingsSnapshot = {
   email_4_delay_hours: 96,
 };
 
-async function getAccessToken() {
-  const { data, error } = await supabase.auth.getSession();
-
-  if (error || !data.session?.access_token) {
-    throw new Error("Niste prijavljeni.");
-  }
-
-  return data.session.access_token;
-}
-
-async function authFetch(url: string, init?: RequestInit) {
-  const token = await getAccessToken();
-  const headers = new Headers(init?.headers);
-
-  headers.set("Authorization", `Bearer ${token}`);
-
-  if (init?.body && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-
-  return fetch(url, { ...init, headers });
-}
-
 async function authSubmitTemplateForm(options: {
   method: "POST" | "PATCH";
   file?: File | null;
@@ -293,9 +271,7 @@ async function authSubmitTemplateForm(options: {
 
   return fetch("/api/proposal-templates", {
     method: options.method,
-    headers: {
-      Authorization: `Bearer ${token}`,
-    },
+    headers: authHeaders(token),
     body: formData,
   });
 }
@@ -1415,9 +1391,7 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
 
       const response = await fetch("/api/outreach/upload-leads", {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
+        headers: authHeaders(token),
         body: formData,
       });
       const data = await response.json();
@@ -2011,10 +1985,12 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
     setAccountActionError("");
 
     try {
-      const response = await authFetch("/api/outreach/accounts", {
-        method: "DELETE",
-        body: JSON.stringify({ id: accountToDelete.id }),
-      });
+      const response = await authFetch(
+        `/api/outreach/accounts?id=${encodeURIComponent(accountToDelete.id)}`,
+        {
+          method: "DELETE",
+        }
+      );
       const data = await response.json();
 
       if (!response.ok) {
