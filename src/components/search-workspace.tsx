@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import Cropper from "react-easy-crop";
-import { Eye, Pencil, Share2, Trash2 } from "lucide-react";
+import { ChevronDown, Eye, Pencil, Share2, Trash2 } from "lucide-react";
 import {
   getRememberMePreference,
   setRememberMePreference,
@@ -422,6 +422,12 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
   const [newAccountPassword, setNewAccountPassword] = useState("");
   const [accountActionLoading, setAccountActionLoading] = useState(false);
   const [accountActionError, setAccountActionError] = useState("");
+  const [accountDropdownOpen, setAccountDropdownOpen] = useState(false);
+  const [accountToDelete, setAccountToDelete] = useState<SenderEmail | null>(
+    null
+  );
+  const [accountDeleteLoading, setAccountDeleteLoading] = useState(false);
+  const accountDropdownRef = useRef<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [outreachSettings, setOutreachSettings] =
     useState<OutreachSettingsSnapshot>(EMPTY_OUTREACH_SETTINGS);
@@ -646,6 +652,14 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
       if (bellOpen && bellRef.current && !bellRef.current.contains(target)) {
         setBellOpen(false);
       }
+
+      if (
+        accountDropdownOpen &&
+        accountDropdownRef.current &&
+        !accountDropdownRef.current.contains(target)
+      ) {
+        setAccountDropdownOpen(false);
+      }
     }
 
     document.addEventListener("mousedown", handleClickOutside);
@@ -653,7 +667,7 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);
     };
-  }, [profileOpen, bellOpen]);
+  }, [profileOpen, bellOpen, accountDropdownOpen]);
 
   async function handleAuth() {
     try {
@@ -1980,10 +1994,57 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
       setNewAccountEmail("");
       setNewAccountPassword("");
       setAddAccountOpen(false);
+      setAccountDropdownOpen(false);
     } catch (error) {
       setAccountActionError(requestErrorMessage(error));
     } finally {
       setAccountActionLoading(false);
+    }
+  }
+
+  async function deleteOutreachAccount() {
+    if (!accountToDelete) {
+      return;
+    }
+
+    setAccountDeleteLoading(true);
+    setAccountActionError("");
+
+    try {
+      const response = await authFetch("/api/outreach/accounts", {
+        method: "DELETE",
+        body: JSON.stringify({ id: accountToDelete.id }),
+      });
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Greška pri brisanju naloga.");
+      }
+
+      const remaining = senderEmails.filter(
+        (item) => item.id !== accountToDelete.id
+      );
+      setSenderEmails(remaining);
+
+      if (selectedSenderEmailId === accountToDelete.id) {
+        const nextId = remaining[0]?.id || "";
+
+        if (nextId) {
+          handleOutreachAccountChange(nextId);
+        } else {
+          setSelectedSenderEmailId("");
+          setLockedSenderEmailId(null);
+          setLeads([]);
+          setActiveHistoryId(null);
+          setHistoryOpen(false);
+        }
+      }
+
+      setAccountToDelete(null);
+    } catch (error) {
+      setAccountActionError(requestErrorMessage(error));
+    } finally {
+      setAccountDeleteLoading(false);
     }
   }
 
@@ -2674,7 +2735,7 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
         <div className="rounded-2xl bg-zinc-900 p-4 sm:p-6">
           {isOutreach && (
             <div className="mb-4 flex flex-col gap-3 rounded-xl border border-zinc-800 bg-zinc-950 p-4 lg:flex-row lg:items-end">
-              <label className="block min-w-0 flex-1">
+              <div className="block min-w-0 flex-1">
                 <span className="mb-1 block text-sm text-zinc-400">
                   Outreach Email Account
                 </span>
@@ -2683,19 +2744,68 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                     Dodaj Google Workspace nalog da vidiš njegove pretrage.
                   </p>
                 ) : (
-                  <select
-                    value={selectedSenderEmailId}
-                    onChange={(e) => handleOutreachAccountChange(e.target.value)}
-                    className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-3"
-                  >
-                    {senderEmails.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.email}
-                      </option>
-                    ))}
-                  </select>
+                  <div ref={accountDropdownRef} className="relative">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAccountDropdownOpen((open) => !open)
+                      }
+                      className="flex w-full items-center justify-between gap-3 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-3 text-left"
+                    >
+                      <span className="min-w-0 truncate">
+                        {senderEmails.find(
+                          (item) => item.id === selectedSenderEmailId
+                        )?.email || "Izaberi nalog"}
+                      </span>
+                      <ChevronDown
+                        className={`h-4 w-4 shrink-0 text-zinc-400 transition ${
+                          accountDropdownOpen ? "rotate-180" : ""
+                        }`}
+                      />
+                    </button>
+                    {accountDropdownOpen && (
+                      <ul className="absolute z-20 mt-1 max-h-72 w-full overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 py-1 shadow-xl">
+                        {senderEmails.map((item) => (
+                          <li key={item.id}>
+                            <div
+                              className={`flex items-center gap-2 px-2 py-1 ${
+                                item.id === selectedSenderEmailId
+                                  ? "bg-zinc-800"
+                                  : ""
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  handleOutreachAccountChange(item.id);
+                                  setAccountDropdownOpen(false);
+                                }}
+                                className="min-w-0 flex-1 truncate rounded-lg px-2 py-2 text-left hover:bg-zinc-800"
+                              >
+                                {item.email}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setAccountActionError("");
+                                  setAccountToDelete(item);
+                                  setAccountDropdownOpen(false);
+                                }}
+                                className="shrink-0 rounded-lg p-2 text-zinc-400 transition hover:bg-red-950 hover:text-red-300"
+                                title="Obriši nalog"
+                                aria-label={`Obriši ${item.email}`}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
                 )}
-              </label>
+              </div>
               <button
                 type="button"
                 onClick={() => {
@@ -3564,6 +3674,45 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                   className="rounded-xl bg-green-700 px-5 py-3 font-semibold"
                 >
                   {accountActionLoading ? "Čuvanje..." : "Sačuvaj"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {accountToDelete && (
+          <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 sm:items-center sm:p-6">
+            <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-xl sm:p-6">
+              <h3 className="text-xl font-bold">Brisanje naloga</h3>
+              <p className="mt-3 text-zinc-300">
+                Da li ste sigurni da želite trajno obrisati ovaj outreach
+                nalog? Sekvence i podešavanja vezana za njega će takođe biti
+                obrisani.
+              </p>
+              <p className="mt-2 font-semibold text-white">
+                {accountToDelete.email}
+              </p>
+              {accountActionError && (
+                <p className="mt-3 text-sm text-red-400">{accountActionError}</p>
+              )}
+              <div className="mt-6 flex justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountToDelete(null);
+                    setAccountActionError("");
+                  }}
+                  className="rounded-xl bg-zinc-800 px-5 py-3 font-semibold transition hover:bg-zinc-700"
+                >
+                  Otkaži
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void deleteOutreachAccount()}
+                  disabled={accountDeleteLoading}
+                  className="rounded-xl bg-red-700 px-5 py-3 font-semibold transition hover:bg-red-800 disabled:opacity-50"
+                >
+                  {accountDeleteLoading ? "Brisanje..." : "Obriši"}
                 </button>
               </div>
             </div>
