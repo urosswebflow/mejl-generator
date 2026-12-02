@@ -40,6 +40,12 @@ RESEND_ACCOUNTS=[{"id":"account-1","apiKey":"re_...","webhookSecret":"whsec_..."
 - `CRON_SECRET` — za `/api/cron/purge-trash` i `/api/cron/outreach`
 - `EMAIL_ENCRYPTION_KEY` — obavezno za Outreach SMTP lozinke (npr. `openssl rand -hex 32`)
 
+### Email nalozi
+
+Ručni (Podešavanja) i Outreach nalozi podržavaju Gmail/Google Workspace, Titan, GoDaddy, Hostinger, Zoho, Outlook, Yahoo, iCloud i custom SMTP/IMAP. Provajder se prepoznaje po MX zapisu domena, a prijava se proverava pre čuvanja. Ručni nalog bez lozinke koristi `SMTP_*` / `IMAP_*` iz okruženja (samo za adresu iz `SMTP_USER`).
+
+Da bi ista adresa bila i ručni i Outreach nalog, pokreni `supabase/migrations/20261202_sender_emails_unique_per_kind.sql`.
+
 Vercel cron:
 
 - `/api/cron/purge-trash` — 03:00 UTC, briše Trash stariji od 30 dana

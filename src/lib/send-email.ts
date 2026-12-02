@@ -7,6 +7,7 @@ import {
 } from "@/lib/resend-accounts";
 
 export type SmtpAccountConfig = {
+  email?: string;
   host: string;
   port: number;
   user: string;
@@ -14,6 +15,7 @@ export type SmtpAccountConfig = {
   secure: boolean;
   imapHost?: string | null;
   imapPort?: number | null;
+  imapSecure?: boolean;
   imapUser?: string | null;
   imapPass?: string | null;
   sentFolder?: string | null;
@@ -146,7 +148,7 @@ async function appendToSentFolder(raw: Buffer, account: SmtpAccountConfig) {
   const client = new ImapFlow({
     host,
     port,
-    secure: true,
+    secure: account.imapSecure ?? port !== 143,
     auth: {
       user,
       pass,
@@ -193,18 +195,18 @@ function smtpErrorMessage(error: unknown, providerLabel: string) {
 export async function sendEmail(params: SendEmailParams) {
   const account = params.account || envSmtpAsAccount();
   const from = params.from.trim();
-  const smtpUser = account.user.toLowerCase();
+  const accountAddress = (account.email || account.user).toLowerCase();
   const isEnvAccount = !params.account;
 
-  if (from.toLowerCase() !== smtpUser && isEnvAccount) {
+  if (from.toLowerCase() !== accountAddress && isEnvAccount) {
     throw new Error(
-      `Titan SMTP šalje samo sa ${account.user}. Izaberi taj mejl kao pošiljaoca.`
+      `${from} nema povezan SMTP nalog. Poveži ga u Podešavanjima (lozinka/App Password).`
     );
   }
 
-  if (from.toLowerCase() !== smtpUser) {
+  if (from.toLowerCase() !== accountAddress) {
     throw new Error(
-      `SMTP šalje samo sa ${account.user}. Izaberi taj nalog kao pošiljaoca.`
+      `SMTP šalje samo sa ${accountAddress}. Izaberi taj nalog kao pošiljaoca.`
     );
   }
 
@@ -212,13 +214,14 @@ export async function sendEmail(params: SendEmailParams) {
     host: account.host,
     port: account.port,
     secure: account.secure,
+    requireTLS: !account.secure,
     auth: {
       user: account.user,
       pass: account.pass,
     },
   });
 
-  const providerLabel = isEnvAccount ? "Titan" : "Outreach";
+  const providerLabel = account.host;
 
   try {
     const info = await transporter.sendMail({

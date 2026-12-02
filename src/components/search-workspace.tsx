@@ -31,6 +31,10 @@ import {
 } from "@/lib/search-filters";
 import { markNextSentEmail } from "@/lib/sent-emails";
 import { authFetch, authHeaders, getAccessToken } from "@/lib/client-auth";
+import {
+  MailAccountForm,
+  type MailAccountPayload,
+} from "@/components/mail-account-form";
 import type { User } from "@supabase/supabase-js";
 
 type WorkspaceMode = "manual" | "outreach";
@@ -39,6 +43,7 @@ type SenderEmail = {
   id: string;
   email: string;
   created_at: string;
+  providerLabel?: string;
 };
 
 type SearchHistory = {
@@ -394,9 +399,6 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
   const [pendingSenderEmailId, setPendingSenderEmailId] = useState("");
   const [senderChangeLoading, setSenderChangeLoading] = useState(false);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
-  const [newAccountEmail, setNewAccountEmail] = useState("");
-  const [newAccountPassword, setNewAccountPassword] = useState("");
-  const [accountActionLoading, setAccountActionLoading] = useState(false);
   const [accountActionError, setAccountActionError] = useState("");
   const [accountDropdownOpen, setAccountDropdownOpen] = useState(false);
   const [accountToDelete, setAccountToDelete] = useState<SenderEmail | null>(
@@ -1945,35 +1947,21 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
     }
   }
 
-  async function addOutreachAccount() {
-    setAccountActionLoading(true);
-    setAccountActionError("");
+  async function addOutreachAccount(payload: MailAccountPayload) {
+    const response = await authFetch("/api/outreach/accounts", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    const data = await response.json();
 
-    try {
-      const response = await authFetch("/api/outreach/accounts", {
-        method: "POST",
-        body: JSON.stringify({
-          email: newAccountEmail,
-          appPassword: newAccountPassword,
-        }),
-      });
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.error || "Greška pri dodavanju naloga.");
-      }
-
-      setSenderEmails((prev) => [...prev, data.account]);
-      setSelectedSenderEmailId(data.account.id);
-      setNewAccountEmail("");
-      setNewAccountPassword("");
-      setAddAccountOpen(false);
-      setAccountDropdownOpen(false);
-    } catch (error) {
-      setAccountActionError(requestErrorMessage(error));
-    } finally {
-      setAccountActionLoading(false);
+    if (!response.ok) {
+      throw new Error(data.error || "Greška pri dodavanju naloga.");
     }
+
+    setSenderEmails((prev) => [...prev, data.account]);
+    setSelectedSenderEmailId(data.account.id);
+    setAddAccountOpen(false);
+    setAccountDropdownOpen(false);
   }
 
   async function deleteOutreachAccount() {
@@ -2717,7 +2705,7 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                 </span>
                 {senderEmails.length === 0 ? (
                   <p className="text-sm text-amber-400">
-                    Dodaj Google Workspace nalog da vidiš njegove pretrage.
+                    Dodaj email nalog (Gmail, Titan...) da vidiš njegove pretrage.
                   </p>
                 ) : (
                   <div ref={accountDropdownRef} className="relative">
@@ -2759,6 +2747,11 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                                 className="min-w-0 flex-1 truncate rounded-lg px-2 py-2 text-left hover:bg-zinc-800"
                               >
                                 {item.email}
+                                {item.providerLabel && (
+                                  <span className="ml-2 text-xs text-zinc-500">
+                                    {item.providerLabel}
+                                  </span>
+                                )}
                               </button>
                               <button
                                 type="button"
@@ -3117,8 +3110,8 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                 </label>
 
                 <p className="text-xs text-zinc-500 sm:max-w-xs">
-                  Izaberi Titan mejl (SMTP_USER), zatim klikni SEND pored
-                  leada. Preview se prikazuje pre slanja.
+                  Izaberi mejl za slanje (povezuje se u Podešavanjima), zatim
+                  klikni SEND pored leada. Preview se prikazuje pre slanja.
                 </p>
               </div>
             )}
@@ -3615,43 +3608,15 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
             <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-xl sm:p-6">
               <h3 className="text-xl font-bold">Add Email Account</h3>
               <p className="mt-2 text-sm text-zinc-400">
-                Google Workspace nalog + App Password. SMTP/IMAP se podešavaju
-                kao Gmail (smtp.gmail.com / imap.gmail.com).
+                Gmail, Google Workspace, Titan, GoDaddy, Hostinger, Zoho ili bilo
+                koji SMTP/IMAP nalog. Pre čuvanja se proverava prijava na SMTP i
+                IMAP.
               </p>
-              <input
-                type="email"
-                value={newAccountEmail}
-                onChange={(e) => setNewAccountEmail(e.target.value)}
-                placeholder="outreach1@domain.com"
-                className="mt-4 w-full rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-3"
+              <MailAccountForm
+                submitLabel="Sačuvaj"
+                onSubmit={addOutreachAccount}
+                onCancel={() => setAddAccountOpen(false)}
               />
-              <input
-                type="password"
-                value={newAccountPassword}
-                onChange={(e) => setNewAccountPassword(e.target.value)}
-                placeholder="Google App Password"
-                className="mt-3 w-full rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-3"
-              />
-              {accountActionError && (
-                <p className="mt-3 text-sm text-red-400">{accountActionError}</p>
-              )}
-              <div className="mt-6 flex justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => setAddAccountOpen(false)}
-                  className="rounded-xl bg-zinc-800 px-5 py-3 font-semibold"
-                >
-                  Otkaži
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void addOutreachAccount()}
-                  disabled={accountActionLoading}
-                  className="rounded-xl bg-green-700 px-5 py-3 font-semibold"
-                >
-                  {accountActionLoading ? "Čuvanje..." : "Sačuvaj"}
-                </button>
-              </div>
             </div>
           </div>
         )}

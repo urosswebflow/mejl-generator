@@ -97,13 +97,15 @@ export async function findSenderEmailByAddress(
     .from("sender_emails")
     .select("id,user_id,email")
     .ilike("email", normalized)
-    .maybeSingle();
+    .order("kind", { ascending: true })
+    .order("created_at", { ascending: true })
+    .limit(1);
 
   if (error) {
     throw new Error(error.message);
   }
 
-  return data;
+  return data && data.length > 0 ? data[0] : null;
 }
 
 export async function insertOutboundMessage(

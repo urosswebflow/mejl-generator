@@ -1,7 +1,6 @@
 import { randomUUID } from "crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ImapFlow } from "imapflow";
-import { decryptSecret } from "@/lib/email-secrets";
 import { buildReplySubject } from "@/lib/email-html";
 import {
   applyPlaceholderTemplate,
@@ -20,6 +19,7 @@ import {
   attachOutboundIds,
   insertOutboundMessage,
 } from "@/lib/message-store";
+import { senderRowToSmtpConfig } from "@/lib/mail-account";
 import { normalizeEmailAddress } from "@/lib/messages";
 import {
   delayHoursForStep,
@@ -117,23 +117,13 @@ const MAX_SENDS_PER_ACCOUNT = 8;
 export { hasValidOwnerName, isOutreachEligibleLead } from "@/lib/leads";
 
 export function accountToSmtpConfig(account: OutreachAccountRow): SmtpAccountConfig {
-  if (!account.smtp_host || !account.smtp_user || !account.smtp_pass_encrypted) {
+  const config = senderRowToSmtpConfig(account);
+
+  if (!config) {
     throw new Error(`Outreach nalog ${account.email} nema SMTP podešavanja.`);
   }
 
-  return {
-    host: account.smtp_host,
-    port: account.smtp_port || 465,
-    user: account.smtp_user,
-    pass: decryptSecret(account.smtp_pass_encrypted),
-    secure: account.smtp_secure !== false,
-    imapHost: account.imap_host,
-    imapPort: account.imap_port,
-    imapUser: account.imap_user || account.smtp_user,
-    imapPass: account.imap_pass_encrypted
-      ? decryptSecret(account.imap_pass_encrypted)
-      : decryptSecret(account.smtp_pass_encrypted),
-  };
+  return config;
 }
 
 function sleep(ms: number) {
@@ -864,7 +854,7 @@ export async function detectAccountReplies(
   const client = new ImapFlow({
     host: smtp.imapHost || "imap.gmail.com",
     port: smtp.imapPort || 993,
-    secure: true,
+    secure: smtp.imapSecure ?? true,
     auth: {
       user: smtp.imapUser || smtp.user,
       pass: smtp.imapPass || smtp.pass,

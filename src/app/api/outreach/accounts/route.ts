@@ -4,11 +4,18 @@ import {
   getUserFromRequest,
 } from "@/lib/api-auth";
 import { encryptSecret } from "@/lib/email-secrets";
+import {
+  duplicateEmailMessage,
+  mailServerColumns,
+  readPasswordFromBody,
+  resolveMailServerSettings,
+  senderAccountSummary,
+  verifyMailServer,
+} from "@/lib/mail-account";
 import { ensureOutreachSettings } from "@/lib/outreach-engine";
 
-function cleanValue(value: unknown) {
-  return typeof value === "string" ? value.trim() : "";
-}
+const ACCOUNT_COLUMNS =
+  "id,email,created_at,is_active,smtp_host,smtp_port,imap_host";
 
 function cleanEmail(value: unknown) {
   return typeof value === "string" ? value.trim().toLowerCase() : "";
@@ -16,15 +23,6 @@ function cleanEmail(value: unknown) {
 
 function isValidEmail(email: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-}
-
-function parsePort(value: unknown, fallback: number) {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value;
-  }
-
-  const parsed = Number.parseInt(String(value || ""), 10);
-  return Number.isFinite(parsed) ? parsed : fallback;
 }
 
 export async function GET(request: NextRequest) {
@@ -45,7 +43,7 @@ export async function GET(request: NextRequest) {
 
   const { data, error } = await supabase
     .from("sender_emails")
-    .select("id,email,created_at,is_active,smtp_host,smtp_port,imap_host")
+    .select(ACCOUNT_COLUMNS)
     .eq("user_id", user.id)
     .eq("kind", "outreach")
     .order("created_at", { ascending: true });
@@ -57,7 +55,7 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({
     accounts: (data || []).map((item) => ({
       ...item,
-      hasSmtp: Boolean(item.smtp_host),
+      ...senderAccountSummary(item),
     })),
   });
 }
@@ -78,9 +76,9 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const body = await request.json();
+  const body = (await request.json()) as Record<string, unknown>;
   const email = cleanEmail(body.email);
-  const appPassword = typeof body.appPassword === "string" ? body.appPassword : "";
+  const password = readPasswordFromBody(body);
 
   if (!email || !isValidEmail(email)) {
     return NextResponse.json(
@@ -89,9 +87,27 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  if (!appPassword.trim()) {
+  if (!password) {
     return NextResponse.json(
-      { error: "Unesite Google App Password za ovaj nalog." },
+      { error: "Unesite lozinku ili App Password za ovaj nalog." },
+      { status: 400 }
+    );
+  }
+
+  const resolved = await resolveMailServerSettings(email, body);
+
+  if ("error" in resolved) {
+    return NextResponse.json({ error: resolved.error }, { status: 400 });
+  }
+
+  const check = await verifyMailServer(resolved.settings, password);
+
+  if (!check.smtpOk || !check.imapOk) {
+    return NextResponse.json(
+      {
+        error: [check.smtpError, check.imapError].filter(Boolean).join(" "),
+        ...check,
+      },
       { status: 400 }
     );
   }
@@ -99,7 +115,7 @@ export async function POST(request: NextRequest) {
   let encrypted: string;
 
   try {
-    encrypted = encryptSecret(appPassword.trim());
+    encrypted = encryptSecret(password);
   } catch (error) {
     return NextResponse.json(
       {
@@ -112,11 +128,6 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const smtpHost = cleanValue(body.smtpHost) || "smtp.gmail.com";
-  const imapHost = cleanValue(body.imapHost) || "imap.gmail.com";
-  const smtpPort = parsePort(body.smtpPort, 465);
-  const imapPort = parsePort(body.imapPort, 993);
-
   const { data, error } = await supabase
     .from("sender_emails")
     .insert({
@@ -124,23 +135,15 @@ export async function POST(request: NextRequest) {
       email,
       kind: "outreach",
       is_active: true,
-      smtp_host: smtpHost,
-      smtp_port: smtpPort,
-      smtp_secure: body.smtpSecure !== false,
-      smtp_user: email,
-      smtp_pass_encrypted: encrypted,
-      imap_host: imapHost,
-      imap_port: imapPort,
-      imap_user: email,
-      imap_pass_encrypted: encrypted,
+      ...mailServerColumns(resolved.settings, encrypted),
     })
-    .select("id,email,created_at,is_active,smtp_host,smtp_port,imap_host")
+    .select(ACCOUNT_COLUMNS)
     .single();
 
   if (error) {
     if (error.code === "23505") {
       return NextResponse.json(
-        { error: "Ovaj email je već dodat." },
+        { error: await duplicateEmailMessage(supabase, user.id, email, "outreach") },
         { status: 409 }
       );
     }
@@ -150,7 +153,9 @@ export async function POST(request: NextRequest) {
 
   await ensureOutreachSettings(supabase, user.id, data.id);
 
-  return NextResponse.json({ account: data });
+  return NextResponse.json({
+    account: { ...data, ...senderAccountSummary(data) },
+  });
 }
 
 export async function DELETE(request: NextRequest) {

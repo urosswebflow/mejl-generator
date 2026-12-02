@@ -8,6 +8,10 @@ import {
   attachResendEmailId,
   insertOutboundMessage,
 } from "@/lib/message-store";
+import {
+  SENDER_EMAIL_CREDENTIAL_COLUMNS,
+  senderRowToSmtpConfig,
+} from "@/lib/mail-account";
 import { sendEmail } from "@/lib/send-email";
 
 function cleanValue(value: unknown) {
@@ -76,7 +80,7 @@ export async function POST(request: NextRequest) {
 
     const { data: senderRow, error: senderError } = await supabase
       .from("sender_emails")
-      .select("id,email")
+      .select(`id,email,${SENDER_EMAIL_CREDENTIAL_COLUMNS}`)
       .eq("id", original.sender_email_id)
       .eq("user_id", user.id)
       .maybeSingle();
@@ -126,6 +130,7 @@ export async function POST(request: NextRequest) {
       to: normalizedTo,
       subject,
       text: replyText,
+      account: senderRowToSmtpConfig(senderRow) || undefined,
       inReplyToHeader: rfcInReplyTo,
       referencesHeader: rfcReferences || rfcInReplyTo,
       tags: [{ name: "app_message_id", value: message.id }],

@@ -266,8 +266,8 @@ export default function Home() {
           <div>
             <h1 className="text-4xl font-bold sm:text-5xl">Mejl Generator</h1>
             <p className="mt-3 max-w-2xl text-zinc-400">
-              Izaberi način rada. Ručno slanje ostaje na Titan nalogu, a
-              Outreach koristi posebne Google Workspace naloge i istoriju.
+              Izaberi način rada. Ručno slanje i Outreach rade sa Gmail,
+              Titan i drugim SMTP nalozima, a svaki režim ima svoju istoriju.
             </p>
           </div>
           <button
