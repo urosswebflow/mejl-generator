@@ -651,7 +651,7 @@ async function sendClaimedEnrollment(params: {
         lock_token: null,
         status: "skipped",
         stop_reason: "missing_data",
-        last_error: "Lead nema email ili ime vlasnika.",
+        last_error: "Lead nema ispravan email.",
         updated_at: now.toISOString(),
       })
       .eq("id", enrollment.id);
@@ -1125,7 +1125,7 @@ export async function sendOutreachStepNow(params: {
   }
 
   if (!isOutreachEligibleLead(lead)) {
-    throw new Error("Lead mora imati email i ime vlasnika.");
+    throw new Error("Lead mora imati ispravan email.");
   }
 
   await enrollSearchLeads(params.supabase, {

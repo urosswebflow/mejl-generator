@@ -95,6 +95,6 @@ export function hasValidOwnerName(owner: string) {
   return Boolean(getOwnerFirstName(owner));
 }
 
-export function isOutreachEligibleLead(lead: Pick<Lead, "email" | "owner">) {
-  return isValidRecipientEmail(lead.email) && hasValidOwnerName(lead.owner);
+export function isOutreachEligibleLead(lead: Pick<Lead, "email">) {
+  return isValidRecipientEmail(lead.email);
 }
