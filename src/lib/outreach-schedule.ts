@@ -208,8 +208,8 @@ export function delayHoursForStep(settings: OutreachSettingsSnapshot, step: 2 | 
   return settings.email_4_delay_hours;
 }
 
-export function isNewThreadStep(step: number) {
-  return step === 1 || step === 3;
+export function countsTowardDailyLimit(step: number) {
+  return step === 1;
 }
 
 export function toSettingsSnapshot(row: {

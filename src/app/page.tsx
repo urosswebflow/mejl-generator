@@ -304,7 +304,7 @@ export default function Home() {
             <h2 className="mt-3 text-3xl font-bold">Automatski Outreach</h2>
             <p className="mt-4 text-zinc-400">
               Cold outreach sekvenca od 4 mejla, posebni email nalozi, dnevni
-              limit samo za nove threadove i ON/OFF po pretrazi.
+              limit samo za prvi mejl i ON/OFF po pretrazi.
             </p>
           </Link>
         </div>

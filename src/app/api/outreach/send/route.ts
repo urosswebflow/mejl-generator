@@ -48,7 +48,7 @@ export async function POST(request: NextRequest) {
         {
           error:
             result.reason === "daily_limit"
-              ? "Dnevni limit novih thread-ova je dostignut."
+              ? "Dnevni limit za Email 1 je dostignut."
               : result.reason === "outside_window"
                 ? "Slanje je van sending window-a."
                 : result.reason === "min_gap"

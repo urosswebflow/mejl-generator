@@ -22,10 +22,10 @@ import {
 import { senderRowToSmtpConfig } from "@/lib/mail-account";
 import { normalizeEmailAddress } from "@/lib/messages";
 import {
+  countsTowardDailyLimit,
   delayHoursForStep,
   eligibleAtAfterDelay,
   getLocalDateKey,
-  isNewThreadStep,
   isWithinSendingWindow,
   minutesSince,
   nextSendingSlot,
@@ -435,51 +435,114 @@ async function renderStepEmail(params: {
   };
 }
 
-async function claimNextEnrollment(
+type ClaimQueue = {
+  // Enabled outreach searches, oldest first. Searches with no due leads are removed during the run.
+  searchIds: string[];
+  includeFirstStep: boolean;
+};
+
+function dueEnrollmentsQuery(
   supabase: SupabaseClient,
   senderEmailId: string,
-  nowIso: string
+  nowIso: string,
+  staleBefore: string,
+  steps: number[]
 ) {
-  const staleBefore = new Date(Date.now() - LOCK_STALE_MS).toISOString();
-  const lockToken = randomUUID();
-
-  const { data: candidates, error } = await supabase
+  return supabase
     .from("outreach_enrollments")
-    .select("*, search_history!inner(id,created_at,outreach_enabled,mode)")
+    .select("*, search_history!inner(id,outreach_enabled,mode)")
     .eq("sender_email_id", senderEmailId)
     .in("status", ["pending", "active"])
     .lte("eligible_at", nowIso)
-    .gte("current_step", 1)
-    .lte("current_step", 4)
+    .in("current_step", steps)
     .eq("search_history.outreach_enabled", true)
     .eq("search_history.mode", "outreach")
-    .or(`locked_at.is.null,locked_at.lt."${staleBefore}"`)
-    .order("current_step", { ascending: false })
+    .or(`locked_at.is.null,locked_at.lt."${staleBefore}"`);
+}
+
+async function claimNextEnrollment(
+  supabase: SupabaseClient,
+  senderEmailId: string,
+  nowIso: string,
+  queue: ClaimQueue
+) {
+  const staleBefore = new Date(Date.now() - LOCK_STALE_MS).toISOString();
+
+  const { data: replies, error: repliesError } = await dueEnrollmentsQuery(
+    supabase,
+    senderEmailId,
+    nowIso,
+    staleBefore,
+    [2, 4]
+  )
+    .order("eligible_at", { ascending: true })
     .limit(40);
 
-  if (error) {
-    throw new Error(error.message);
+  if (repliesError) {
+    throw new Error(repliesError.message);
   }
 
-  const sorted = (candidates || []).slice().sort((left, right) => {
-    const leftReply = left.current_step === 2 || left.current_step === 4 ? 0 : 1;
-    const rightReply = right.current_step === 2 || right.current_step === 4 ? 0 : 1;
+  const claimedReply = await claimFirstAvailable(
+    supabase,
+    replies || [],
+    nowIso,
+    staleBefore
+  );
 
-    if (leftReply !== rightReply) {
-      return leftReply - rightReply;
+  if (claimedReply) {
+    return claimedReply;
+  }
+
+  const steps = queue.includeFirstStep ? [1, 3] : [3];
+  let index = 0;
+
+  while (index < queue.searchIds.length) {
+    const { data: candidates, error } = await dueEnrollmentsQuery(
+      supabase,
+      senderEmailId,
+      nowIso,
+      staleBefore,
+      steps
+    )
+      .eq("search_id", queue.searchIds[index])
+      .order("lead_index", { ascending: true })
+      .limit(40);
+
+    if (error) {
+      throw new Error(error.message);
     }
 
-    const leftCreated = left.search_history?.created_at || "";
-    const rightCreated = right.search_history?.created_at || "";
-
-    if (leftCreated !== rightCreated) {
-      return leftCreated.localeCompare(rightCreated);
+    if (!candidates || candidates.length === 0) {
+      queue.searchIds.splice(index, 1);
+      continue;
     }
 
-    return (left.lead_index || 0) - (right.lead_index || 0);
-  });
+    const claimed = await claimFirstAvailable(
+      supabase,
+      candidates,
+      nowIso,
+      staleBefore
+    );
 
-  for (const candidate of sorted) {
+    if (claimed) {
+      return claimed;
+    }
+
+    index += 1;
+  }
+
+  return null;
+}
+
+async function claimFirstAvailable(
+  supabase: SupabaseClient,
+  candidates: Array<Pick<OutreachEnrollmentRow, "id" | "status" | "current_step">>,
+  nowIso: string,
+  staleBefore: string
+) {
+  const lockToken = randomUUID();
+
+  for (const candidate of candidates) {
     const { data: claimed, error: claimError } = await supabase
       .from("outreach_enrollments")
       .update({
@@ -601,7 +664,7 @@ async function sendClaimedEnrollment(params: {
   const dailyCount = await getDailyNewCount(supabase, account.id, localDate);
 
   if (
-    isNewThreadStep(step) &&
+    countsTowardDailyLimit(step) &&
     dailyCount >= liveSettings.daily_new_email_limit
   ) {
     const next = nextSendingSlot(
@@ -827,7 +890,7 @@ async function sendClaimedEnrollment(params: {
     throw new Error(saveError.message);
   }
 
-  if (isNewThreadStep(step)) {
+  if (countsTowardDailyLimit(step)) {
     await incrementDailyNewCount(supabase, account.id, localDate);
   }
 
@@ -1005,6 +1068,39 @@ export async function processOutreachAccount(
     return result;
   }
 
+  // Not filtered by sender: leads keep the account they were enrolled with even if the search's sender changes.
+  const { data: queueSearches, error: queueError } = await supabase
+    .from("search_history")
+    .select("id")
+    .eq("user_id", account.user_id)
+    .eq("mode", "outreach")
+    .eq("outreach_enabled", true)
+    .order("created_at", { ascending: true })
+    .order("id", { ascending: true });
+
+  if (queueError) {
+    result.errors.push(queueError.message);
+    return result;
+  }
+
+  const queue: ClaimQueue = {
+    searchIds: (queueSearches || []).map((search) => search.id as string),
+    includeFirstStep: true,
+  };
+
+  let firstEmailsSentToday: number;
+
+  try {
+    firstEmailsSentToday = await getDailyNewCount(
+      supabase,
+      account.id,
+      getLocalDateKey(new Date(), liveSettings.timezone)
+    );
+  } catch (error) {
+    result.errors.push(error instanceof Error ? error.message : "Daily count");
+    return result;
+  }
+
   for (let i = 0; i < MAX_SENDS_PER_ACCOUNT; i += 1) {
     if (!isWithinSendingWindow(new Date(), liveSettings)) {
       break;
@@ -1014,10 +1110,15 @@ export async function processOutreachAccount(
       break;
     }
 
+    queue.includeFirstStep =
+      queue.includeFirstStep &&
+      firstEmailsSentToday < liveSettings.daily_new_email_limit;
+
     const claimed = await claimNextEnrollment(
       supabase,
       account.id,
-      new Date().toISOString()
+      new Date().toISOString(),
+      queue
     );
 
     if (!claimed) {
@@ -1037,10 +1138,16 @@ export async function processOutreachAccount(
       if (sent.sent) {
         result.sent += 1;
         lastSentAt = new Date().toISOString();
+
+        if (sent.step !== undefined && countsTowardDailyLimit(sent.step)) {
+          firstEmailsSentToday += 1;
+        }
       } else {
         result.skipped += 1;
 
-        if (sent.reason === "min_gap" || sent.reason === "outside_window" || sent.reason === "daily_limit") {
+        if (sent.reason === "daily_limit") {
+          queue.includeFirstStep = false;
+        } else if (sent.reason === "min_gap" || sent.reason === "outside_window") {
           break;
         }
       }

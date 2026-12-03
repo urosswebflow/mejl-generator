@@ -3682,7 +3682,7 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
                       className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-3"
                     />
                     <span className="mt-1 block text-xs text-zinc-500">
-                      Broji samo Email 1 i Email 3 (novi threadovi).
+                      Broji samo Email 1. Email 2, 3 i 4 se ne računaju u limit.
                     </span>
                   </label>
                   <label className="block">
