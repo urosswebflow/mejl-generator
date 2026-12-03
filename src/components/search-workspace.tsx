@@ -3993,7 +3993,7 @@ export function SearchWorkspace({ mode }: { mode: WorkspaceMode }) {
         )}
 
         {editTemplateModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 sm:items-center sm:p-6">
+          <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/70 p-4 sm:items-center sm:p-6">
             <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-xl sm:p-6">
               <h3 className="text-xl font-bold">Izmeni šablon</h3>
 
